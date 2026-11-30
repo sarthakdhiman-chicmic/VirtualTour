@@ -174,6 +174,11 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             # parked (user 2026-11-26): no depth / segmentation prep, the photos drawn flat
             warnings.append("enhancement_dropped:tour:parallax:parked")
             plan.output.parallax = None
+        if getattr(plan.output, "parallax", None) is not None and dev is not None:
+            # the GPU photo path draws no parallax yet (render/direct.py would drop it): a tour that
+            # asks for it is drawn on the CPU path, which has it (user 2026-11-30, option B)
+            dev = None
+            sw.info["photo_draw_reason"] = "parallax"
         if getattr(plan.output, "parallax", None) is not None and dev is None:
             # depth parallax (client review item 10): depth + segmentation per photo (GPU when there),
             # the photo's planes saved beside it for the render processes; a photo that fails renders flat
