@@ -54,6 +54,7 @@ JOIN_MAX_TURN_DEG = 100.0     # ... and deg it may turn - else the walk-in stays
 JOIN_STRETCH_MAX = 1.5        # a joined walk-in may take this much longer to enter at the cut's pace
 DOOR_HURRY = 2.5              # x the walk's pace under a door (user 2026-11-27: variable speeds look real)
 DOOR_HURRY_M = 0.9            # m either side of the door it hurries over
+HALL_DOOR_M = 0.5             # m past the room seam a room's real door down a hall of its own (no walk-in: a cut)
 DOOR_HURRY_EDGE = 0.08        # of its path at each end it keeps its pace (the cuts are measured there)
 REPAIR_ROUNDS = 3             # extra angles the QA repair may drop, one a round
 SYNC_DRIFT_S = 0.3            # s a continuous-cut sync adds a shot on average (within its handle)
@@ -612,7 +613,7 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
         chain: the next room is entered as before."""
         import dataclasses
         from tour_worker.planner3d.moves import (AFTER_EXIT, EXIT_LEN, EXIT_STOP, THROUGH_AFTER,
-                                                 THROUGH_AFTER_LEAD, THROUGH_BEFORE, WALK_LEN)
+                                                 THROUGH_AFTER_LEAD, THROUGH_BEFORE, THROUGH_END_DEEPER, WALK_LEN)
         DOOR_GAP = EXIT_STOP + AFTER_EXIT[1] + 0.6
         nxt = selected[i + 1] if i + 1 < len(selected) else None
         if nxt is None or id(nxt) in links or nxt.kind == "detail":
@@ -628,21 +629,35 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
         into = [c for c in cr if c["to"] == dst]
         if not into:
             return prev
-        entry = into[-1]
+        entry0 = into[-1]
+        entry = dict(entry0)
+        # the room's real door down a hall the map gives the room (a narrowing past the seam): no
+        # walk-in - one ended in the hall between the door's jambs, one walked on past it took 17 s
+        # and pushed the tour's cuts out of their limits (user 2026-11-30, green house study); the
+        # room change is a cut, the room opens on its own first scene
+        k_in = space.entry_index(r[0], dst)
+        if k_in is not None:
+            entry["s"] = max(entry["s"], float(mover._along(np.asarray(r[0], float))[k_in]))
+        if entry["s"] - entry0["s"] > HALL_DOOR_M:
+            if not dry:
+                warnings.append(f"walk_in_hall_door:{dst}:{entry['s'] - entry0['s']:.1f}m")
+            return None if dry else prev
         # narrow doors closer than a leg needs between them (EXIT_STOP + AFTER_EXIT + a little) are one
         # cut: the leg before stops short of the first, the leg after starts past the last
         cuts = []
         for c in (c for c in cr if c["narrow"] and c["s"] <= entry["s"]):
             if cuts and c["s"] - cuts[-1]["last_s"] < DOOR_GAP:
-                cuts[-1]["last_s"], cuts[-1]["to"], cuts[-1]["is_entry"] = c["s"], c["to"], c is entry
+                cuts[-1]["last_s"], cuts[-1]["to"], cuts[-1]["is_entry"] = c["s"], c["to"], c is entry0
             else:
-                cuts.append({"s": c["s"], "last_s": c["s"], "to": c["to"], "is_entry": c is entry})
+                cuts.append({"s": c["s"], "last_s": c["s"], "to": c["to"], "is_entry": c is entry0})
         if dry:
             log = {"legs": []}
         else:
             log = {"from": room, "to": dst, "route_m": round(float(mover._along(r[0])[-1]), 2),
                    "doors": [{**{k: c[k] for k in ("from", "to", "width_m", "open", "narrow")}, "at_m": round(c["s"], 2)} for c in cr],
                    "legs": []}
+            if entry["s"] != entry0["s"]:
+                log["real_door_at_m"] = round(entry["s"], 2)
             room_changes.append(log)
         # the previous shot's pace (item 4: the speed carries through the cut)
         if moves and not dry:
@@ -671,6 +686,12 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                 mv, w = mover.flight("through", dst, r, start0, end0, pace, handle, None if dry else prev, earlier0,
                                      aim=aim, piece=piece, end_room=dst, geometry_only=dry, start_room=room,
                                      look_fixed_s=entry["s"] + THROUGH_AFTER_LEAD[1] + 1.0, min_s=lead_s)
+            if mv is None and not dry and any("endframed" in x for x in w):
+                # every end still in the door's frame (a deep door passage): it walks on further in
+                end1 = (entry["s"] + THROUGH_AFTER_LEAD[1], entry["s"] + THROUGH_AFTER_LEAD[1] + THROUGH_END_DEEPER)
+                mv, w2 = mover.flight("through", dst, r, start0, end1, pace, handle, prev, earlier0,
+                                      aim=aim, piece=piece, end_room=dst, start_room=room, min_s=lead_s)
+                w = w + w2
             if mv is not None:
                 if dry:
                     return mv
@@ -828,9 +849,13 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                                       join_from=(mv.eye[-1], mv.tgt[-1], mover.walk_dir(mv)))   # (prev None: no jump-cut test)
                 br = mover.bridge(mv, lead) if lead is not None else None
                 # carried on only forward: never back along its way, rotating and on again (user 2026-11-27)
-                if (br is not None and br.why["dur_s"] <= JOIN_MAX_S and br.why["turn_deg"] <= JOIN_MAX_TURN_DEG
-                        and mover.ahead_of((mv.eye[-1], mv.tgt[-1], mover.walk_dir(mv)), lead)
-                        and mover.joins_forward(mv, br)):
+                # (why not, named in the warning: no lead / no bridge / too long / turns too far / behind / back)
+                why_not = ("no_lead" if lead is None else "no_bridge" if br is None
+                           else f"long{br.why['dur_s']:.1f}s" if br.why["dur_s"] > JOIN_MAX_S
+                           else f"turn{br.why['turn_deg']:.0f}" if br.why["turn_deg"] > JOIN_MAX_TURN_DEG
+                           else "behind" if not mover.ahead_of((mv.eye[-1], mv.tgt[-1], mover.walk_dir(mv)), lead)
+                           else "back" if not mover.joins_forward(mv, br) else None)
+                if why_not is None:
                     mv.why["seamless_out"] = True
                     br.why.update(seamless_in=True, seamless_out=True)
                     lead.why["seamless_in"] = True
@@ -849,7 +874,7 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                             hist_.pop()                     # (not taken: the cut is measured from the walk-in)
                         mover._last_exit = move_motion(mv, end=True)
                         mover._last_exit_pct = mover.pace_ends(mv, float(sel_.final_duration))[1] if getattr(mover, "pace_target", None) else None
-                    warnings.append(f"walk_in_not_joined:{sel.room_key}")
+                    warnings.append(f"walk_in_not_joined:{sel.room_key}:{why_not}")
             if i == len(selected) - 1 or selected[i + 1].room_key != sel.room_key:
                 if canon(rtype.get(sel.room_key)) not in LOOK_BACK:
                     prev = _cover_room(sel.room_key, i, prev)
@@ -1350,9 +1375,24 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
             stitched = _stitch(moves)
         plan, plan_rows, cut_rows, cut_summary = _finish(stitched)
         bad = [c for c in cut_rows if c.get("judged") and c.get("breaks")]
-        if not bad or round_ == REPAIR_ROUNDS:
+        # ... and the tour as played (after the music sync) within the soft cap: the sync lengthens
+        # shots past the room the cap left it (green house 2026-11-30: 93.6 s) - an extra angle goes,
+        # the one showing the least new wall, and the plan is finished again
+        hard = total_max + float(getattr(c3, "max_over_s", 0.0) or 0.0)
+        long_ = float(plan.total_duration_s) > hard + 1e-6
+        if (not bad and not long_) or round_ == REPAIR_ROUNDS:
             break
         at = {f"s{n:02d}": n - 1 for n in range(1, len(stitched) + 1)}
+        if not bad:
+            spare = [n for n in range(len(stitched)) if stitched[n][1].why.get("coverage_shot")
+                     and not _own_scene_needed(moves, next((m[1] for m in moves if id(m[1]) == stitched[n][1].why.get("base_id")), None))]
+            if not spare:
+                break
+            n = min(spare, key=lambda k: float(stitched[k][1].why.get("walls_new", 0.0) or 0.0))
+            repairs.append(f"coverage_shot_dropped_for_length:{stitched[n][0].room_key}:{float(plan.total_duration_s):.1f}s")
+            drop = stitched[n][1].why.get("base_id")
+            moves = [m for m in moves if id(m[1]) != drop]
+            continue
         votes: dict[int, int] = {}
         for c in bad:
             for sid in (c["from"], c["to"]):

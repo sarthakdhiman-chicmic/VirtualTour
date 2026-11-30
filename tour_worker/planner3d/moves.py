@@ -205,6 +205,7 @@ BRIDGE_AHEAD_FROM_M = 1.0     # m: a longer bridge looks ahead along its way in 
 BRIDGE_TURN_SHARE = 0.3       # of a walking bridge's length its look turns from a's / onto b's
 NEAR_WALL_M = 1.0             # m: a wall this near the lens fills its part of the frame (wall_share)
 NEAR_WALL_W = 2.0             # score a through flight loses with its first and last views all wall
+THROUGH_END_DEEPER = 1.5     # m further in a walk-in may end when every end in THROUGH_AFTER_LEAD is still in the door's frame
 THROUGH_AFTER_LEAD = (0.9, 2.2)     # (1.2-3.5 m at the 3D pace: 9-14 s walk-ins took three rooms' coverage, 2026-11-27)
 WALK_LEN = (0.8, 4.5)         # m a walk between two narrow doors travels (longer: no matched chain)
 THROUGH_NEAR = 0.45           # m: a flight through a door may pass its frame no closer than this
@@ -254,6 +255,10 @@ BACKOUT_SLOW_MAX = 2.0        # ... and is slowed by up to this much more time i
 BACKOUT_KEEP_ROOMS = ("bath", "powder", "ensuite")   # the rooms whose back-out keeps BACKOUT_KEEP_M
 BACKOUT_KEEP_M = 1.1          # m of a back-out's path before the door it always keeps (paced or banded)
 BACKOUT_NEAR = 0.35            # m: its near-lens radius (a bathroom's side walls are always close)
+BACKOUT_END_NEAR = 1.0        # m: what is this close to its last frame ...
+BACKOUT_END_MAX = 0.25        # ... may fill this much of it (more: it stops sooner, BACKOUT_END_STEP_M a step)
+BACKOUT_END_STEP_M = 0.25
+BACKOUT_END_TRIES = 4
 # a small room looked into from its door: the camera stands DOOR_PAN_IN inside it and pans across it
 # (user 2026-11-27, green house: the bathroom's back-out, then the bedroom walked into, reversed at the
 # cut - a pan leaves the room sideways, so the walk on follows)
@@ -2332,7 +2337,8 @@ class RoomMoves:
         finally:
             self._late_ok = False
         if best is None:
-            why = "speed" if least is None else (f"near{least.why['near_lens']}" if "near_lens" in least.why
+            why = "speed" if least is None else (f"endframed{least.why['end_framed']}" if "end_framed" in least.why
+                                                 else f"near{least.why['near_lens']}" if "near_lens" in least.why
                                                  else f"edge{least.why['edge_cover']}" if "edge_cover" in least.why
                                                  else f"void{least.why['void']}" if least.why.get("void", 0) > VOID_MAX
                                                  else f"occ{round(least.occ, 2)}")
@@ -2497,21 +2503,43 @@ class RoomMoves:
                 if not ok_k:
                     continue
                 kk = ok_k[-1]
-                e_ = resample(eye[:kk + 1], SAMPLES) if kk >= 2 else None
-                if e_ is None or float(np.linalg.norm(np.diff(e_, axis=0), axis=1).sum()) < 0.5:
+
+                def take(kk):
+                    """(eye, aim, turn) of the back-out ending at sample kk of the way out."""
+                    e_ = resample(eye[:kk + 1], SAMPLES) if kk >= 2 else None
+                    if e_ is None or float(np.linalg.norm(np.diff(e_, axis=0), axis=1).sum()) < 0.5:
+                        return None
+                    # ... and on the way the view turns from the deep end onto the room's subject - its bed
+                    # (whole) or its middle (user 2026-11-17: "the camera hugged the left wall and went
+                    # back, when all it had to do was pan in between that motion to see the room")
+                    h0 = math.atan2(d[1], d[0])
+                    h1 = math.atan2(subj_pt[1] - e_[-1][1], subj_pt[0] - e_[-1][0])
+                    dh = (h1 - h0 + math.pi) % (2 * math.pi) - math.pi
+                    lim = math.radians(0.55 * self.turn_budget * dur)
+                    dh = float(np.clip(dh, -lim, lim))
+                    ww = np.linspace(0, 1, SAMPLES)
+                    ww = ww * ww * (3 - 2 * ww)
+                    heads = h0 + dh * ww
+                    return e_, np.c_[e_ + 3.0 * np.c_[np.cos(heads), np.sin(heads)], np.full(SAMPLES, EYE - 0.25)], dh
+
+                # it stops before a big surface by the door crowds its last frame (user 2026-11-30: the
+                # green house bathroom's back-out ended half on a frosted glass leaf - the room is what
+                # the shot ends on): its end pose rendered, and walked back up to BACKOUT_END_TRIES steps
+                got = None
+                for _ in range(BACKOUT_END_TRIES if self.occ is not None else 1):
+                    got = take(kk)
+                    if got is None or self.occ is None:
+                        break
+                    near = self._occ_call("cover", np.r_[got[0][-1], EYE], got[1][-1], None, BACKOUT_END_NEAR, "full")
+                    if near <= BACKOUT_END_MAX:
+                        break
+                    got = None
+                    back = float(np.linalg.norm(np.diff(eye[:kk + 1], axis=0), axis=1).sum())
+                    kk = int(np.searchsorted(np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(eye, axis=0), axis=1))],
+                                             back - BACKOUT_END_STEP_M)) - 1
+                if got is None:
                     continue
-                # ... and on the way the view turns from the deep end onto the room's subject - its bed
-                # (whole) or its middle (user 2026-11-17: "the camera hugged the left wall and went
-                # back, when all it had to do was pan in between that motion to see the room")
-                h0 = math.atan2(d[1], d[0])
-                h1 = math.atan2(subj_pt[1] - e_[-1][1], subj_pt[0] - e_[-1][0])
-                dh = (h1 - h0 + math.pi) % (2 * math.pi) - math.pi
-                lim = math.radians(0.55 * self.turn_budget * dur)
-                dh = float(np.clip(dh, -lim, lim))
-                ww = np.linspace(0, 1, SAMPLES)
-                ww = ww * ww * (3 - 2 * ww)
-                heads = h0 + dh * ww
-                tgt = np.c_[e_ + 3.0 * np.c_[np.cos(heads), np.sin(heads)], np.full(SAMPLES, EYE - 0.25)]
+                e_, tgt, dh = got
                 first, last = (e_[0], tgt[0]), (e_[-1], tgt[-1])
                 if jump_cut(prev, first) or repeats(first, last, earlier):
                     continue
@@ -3290,6 +3318,13 @@ class RoomMoves:
                 near = self._occ_call("cover", e3[k], m.tgt[k], None, r_near, "full")
                 if near > (NEAR_ANY_MAX_THROUGH if m.kind in ("through", "loop", "bridge") else NEAR_ANY_MAX):
                     m.why["near_lens"] = round(near, 3)
+                    return 1.0
+            # a walk-in ends in the room, clear of the door it came through (user 2026-11-30: the green
+            # house study's walk-in ended inside its deep door passage, a jamb either side of the frame)
+            if m.kind == "through":
+                endc = self._occ_call("cover", e3[-1], m.tgt[-1], None, NEAR_ANY, "full")
+                if endc > NEAR_ANY_MAX:
+                    m.why["end_framed"] = round(endc, 3)
                     return 1.0
         return worst
 

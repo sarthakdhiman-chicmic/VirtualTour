@@ -125,6 +125,13 @@ class Piece:
 
 
 FRAME_MIN_AREA = 0.6           # m2: a labelled object this big is a piece a shot may frame
+# a room's door inside its own floor (user 2026-11-30: the green house's hall is mapped to the study,
+# so the study's real door - a narrowing 1.6 m past the room seam - is where the walk-in enters it)
+DOOR_PINCH_M = 0.40           # m to the nearest wall at most, at the narrowing
+DOOR_PINCH_DROP = 0.05        # m narrower than the floor before it ...
+DOOR_PINCH_OPEN = 0.15        # ... and the floor after it this much wider (the room opens up)
+DOOR_PINCH_WIN = 1.2          # m either side of it looked at
+DOOR_PINCH_REACH = 3.0        # m past the room seam it may be (a passage, not a squeeze by the furniture)
 
 
 class Space:
@@ -376,6 +383,34 @@ class Space:
             return None
         k = int(self.room_of[i, j])
         return self.room_keys[k] if k >= 0 else None
+
+    def entry_index(self, pts, room: str) -> int | None:
+        """Where a walk along pts enters room: the index of its door - the last narrowing past the
+        room seam within DOOR_PINCH_REACH (narrower than the floor before, the room opening up after
+        it), else the seam itself. None: it never crosses into room."""
+        pts = np.asarray(pts, np.float64)[:, :2]
+        at = [self.room_at(q) for q in pts]
+        k0 = next((j for j in range(1, len(at)) if at[j] == room and at[j - 1] != room), None)
+        seam = k0
+        if k0 is None:
+            if at[0] != room:
+                return None
+            k0 = 0                                      # (starts in the room's mapped hall: its door, if any)
+        s_ = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+        c = np.array([self.clearance(q) for q in pts])
+        best = seam
+        for k in range(k0, len(pts) - 1):
+            if s_[k] - s_[k0] > DOOR_PINCH_REACH:
+                break
+            if at[k] != room or c[k] > DOOR_PINCH_M:
+                continue
+            near = np.abs(s_ - s_[k]) <= 0.15
+            before = (s_ >= s_[k] - DOOR_PINCH_WIN) & (s_ < s_[k])
+            after = (s_ > s_[k]) & (s_ <= s_[k] + DOOR_PINCH_WIN)
+            if (c[k] <= c[near].min() + 1e-6 and before.any() and after.any()
+                    and c[before].max() - c[k] >= DOOR_PINCH_DROP and c[after].max() - c[k] >= DOOR_PINCH_OPEN):
+                best = k
+        return best
 
     def room_of_object(self, p, radius: float = 1.0) -> str | None:
         """The room most of the free floor within radius m of p belongs to (closer cells count
