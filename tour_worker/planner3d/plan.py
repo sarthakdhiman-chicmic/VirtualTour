@@ -52,7 +52,7 @@ MIN_SHOT_S = 3.0              # s a shot plays at least (client item 9)
 JOIN_MAX_S = 10.0             # s the bridge from a walk-in to the room's first scene may take ...
 JOIN_MAX_TURN_DEG = 100.0     # ... and deg it may turn - else the walk-in stays the room's opening
 JOIN_STRETCH_MAX = 1.5        # a joined walk-in may take this much longer to enter at the cut's pace
-DOOR_HURRY = 1.7              # x the walk's pace under a door (user 2026-11-27: variable speeds look real)
+DOOR_HURRY = 2.5              # x the walk's pace under a door (user 2026-11-27: variable speeds look real)
 DOOR_HURRY_M = 0.9            # m either side of the door it hurries over
 DOOR_HURRY_EDGE = 0.08        # of its path at each end it keeps its pace (the cuts are measured there)
 REPAIR_ROUNDS = 3             # extra angles the QA repair may drop, one a round
@@ -401,6 +401,13 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
         mover._last_exit_pct = (mover.pace_ends(b[1], float(b[0].final_duration))[1]
                                 if b is not None and getattr(mover, "pace_target", None) else None)
 
+    def _paced_time(sel, mv) -> None:
+        """A move held to more path than its pace allows (a back-out's last BACKOUT_KEEP_M:
+        RoomMoves.to_pace why.pace_s) plays in more time - slowed, not cut short."""
+        if mv.why.get("pace_s") and float(mv.why["pace_s"]) > sel.final_duration + 0.05:
+            mv.why["paced_from_s"] = round(sel.final_duration, 2)
+            sel.final_duration = round(float(mv.why["pace_s"]), 2)
+
     def _own_scene_needed(ms, mv) -> bool:
         """Dropping mv would leave its room shown only by walking into it (user 2026-11-27: "the
         bedroom needs another shot, it doesn't even get shown at all") - it stays."""
@@ -457,6 +464,7 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                                       final_duration=dur, raw_duration=dur)
             mv.why["coverage_shot"] = True
             poses.setdefault(room, []).append((mv.first, mv.last))
+            _paced_time(sel, mv)
             moves.append((sel, mv))
             extras.append((mv.why.get("walls_new", 0.0), (sel, mv)))
             covered[room] = np.union1d(covered[room], mover.walls_seen(room, mv))
@@ -872,6 +880,7 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
             continue
         poses.setdefault(sel.room_key, []).append((mv.first, mv.last))
         prev = mv.last
+        _paced_time(sel, mv)
         moves.append((sel, mv))
         if sel.kind != "detail" and id(sel) not in links:
             room = sel.room_key
@@ -1032,15 +1041,9 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
         music = None
         seam = [bool(mv.why.get("seamless_out")) for _, mv in moves_]
         has_seams = any(seam[:-1])
-        if music_track and not has_seams:                 # the same beat sync, as an even retime
-            from tour_worker.planner.music_sync import sync_to_music
-            # the opening and closing shots sync as heroes (they hold); room shots may shorten to a hit (3 s floor); close-ups flex
-            roles = ["hero" if s.role == "hero" or k in (0, len(shots) - 1) else s.role for k, s in enumerate(shots)]
-            r = sync_to_music([s.duration_s for s in shots], music_track, c3, roles)
-            for s, d in zip(shots, r.durations):
-                s.duration_s = round(float(d), 4)
-            music = r.music
-            warnings_ += [x for x in [r.warning, *(r.extra_warnings or [])] if x]
+        if music_track and not continuous:                # the same beat sync, as an even retime
+            _sync_plain(shots, warnings_)
+            music = shots and _sync_plain.music
         if continuous and shots:
             # the last shot's move ends on the tour's last frame (it settles there); the ends ease, the
             # cuts between run at a steady speed
@@ -1052,7 +1055,13 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                 from tour_worker.planner.speed_band import apply_speed_band_3d
                 # a seamless join stays as planned: a piece joined at both ends is not slowed; joined at
                 # its start, it is slowed from its end (its cut); joined at its end, from its start
+                # (a back-out is slowed from its start, never under BACKOUT_KEEP_M of path before its door)
+                from tour_worker.planner3d.moves import BACKOUT_KEEP_M
                 pinned = {}
+                for k, (_, mv) in enumerate(moves_):
+                    if mv.kind == "backout" and mover.keeps_door_view(mv):
+                        L_ = float(np.linalg.norm(np.diff(mv.eye, axis=0), axis=1).sum())
+                        pinned[k] = (1.0, min(1.0, BACKOUT_KEEP_M / L_) if L_ > 1e-6 else 1.0)
                 for k, (_, mv) in enumerate(moves_):
                     j_in, j_out = bool(mv.why.get("seamless_in")), bool(mv.why.get("seamless_out"))
                     if j_in and j_out:
@@ -1067,11 +1076,25 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                                                 keep_from={**_door_shares(moves_, space), **pinned})
                 if has_seams:
                     _slow_joined(shots, moves_)
-        if music_track and has_seams:
-            # joined moves: the music last, on the lengths as they play (its moments: the real cuts
-            # and the door crossings inside the joins)
-            music, mw = _music_takes(shots, seam)
-            warnings_ += mw
+                if _slow_held(shots, moves_):          # (slowed by time: its neighbours matched again)
+                    warnings_ += apply_speed_band_3d(shots, c3.pacing, cfg.fps, scene.get("up_axis"),
+                                                    keep_from={**_door_shares(moves_, space), **pinned})
+        if music_track and continuous:
+            # 3D: the music last, on the lengths as they play (its moments: the cuts - and with joined
+            # moves the door crossings inside them)
+            if has_seams:
+                music, mw = _music_takes(shots, seam)
+                warnings_ += mw
+            else:
+                _sync_plain(shots, warnings_)
+                music = _sync_plain.music
+            if shots:                                     # (the last move ends on the tour's last frame)
+                shots[-1].camera.path_s = round(max(shots[-1].duration_s, 1e-3), 3)
+            if getattr(c3, "speed_band", False) and shots:
+                # the sync moved the cuts (a shot it lengthened past its path plays slower): matched
+                # again - the band only trims paths, so the cuts stay on their beats
+                warnings_ += apply_speed_band_3d(shots, c3.pacing, cfg.fps, scene.get("up_axis"),
+                                                keep_from={**_door_shares(moves_, space), **pinned})
 
         # transitions: every interior shot change is a cut - the camera carries the move between parts
         # of the home (client review 2026-11-20, item 8); shots are built with cuts
@@ -1201,6 +1224,51 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                     out.append((bsel, br))
             out.append((sel, mv))
         return out
+
+    def _sync_plain(shots_, warnings_) -> None:
+        """The beat sync on the shots' lengths (_sync_plain.music: its music block)."""
+        from tour_worker.planner.music_sync import sync_to_music
+        # the opening and closing shots sync as heroes (they hold); room shots may shorten to a hit (3 s floor); close-ups flex
+        roles = ["hero" if s_.role == "hero" or k in (0, len(shots_) - 1) else s_.role for k, s_ in enumerate(shots_)]
+        r = sync_to_music([s_.duration_s for s_ in shots_], music_track, c3, roles)
+        for s_, d in zip(shots_, r.durations):
+            s_.duration_s = round(float(d), 4)
+            if s_.camera.path_s is not None and s_.camera.path_s < s_.duration_s:
+                s_.camera.path_s = round(s_.duration_s, 3)
+        _sync_plain.music = r.music
+        warnings_ += [x for x in [r.warning, *(r.extra_warnings or [])] if x]
+
+    def _slow_held(shots_, ms) -> bool:
+        """A back-out held to its last BACKOUT_KEEP_M (the band may not trim it further) still faster
+        than the cut on either side allows is slowed by more time - its whole path played slower,
+        at most BACKOUT_SLOW_MAX (user 2026-11-27: the bathroom's back-out must start 1 m in)."""
+        from tour_worker.planner.speed_band import PLAN_RATIO, _scene_ends
+        from tour_worker.planner3d.moves import BACKOUT_SLOW_MAX
+        up = scene.get("up_axis")
+        up = tuple(up) if up else (0.0, 0.0, 1.0)
+        slowed = False
+        for k, (_, mv) in enumerate(ms):
+            if mv.kind != "backout" or not mover.keeps_door_view(mv):
+                continue
+            b = shots_[k]
+            ends = _scene_ends(b.camera, b.duration_s, cfg.fps, up)
+            need = 1.0
+            if k > 0:
+                out_v = _scene_ends(shots_[k - 1].camera, shots_[k - 1].duration_s, cfg.fps, up)[1]
+                if out_v > 1e-6:
+                    need = max(need, ends[0] / (PLAN_RATIO * out_v))
+            if k + 1 < len(shots_):
+                in_v = _scene_ends(shots_[k + 1].camera, shots_[k + 1].duration_s, cfg.fps, up)[0]
+                if in_v > 1e-6:
+                    need = max(need, ends[1] / (PLAN_RATIO * in_v))
+            if need > 1.01:
+                f = min(BACKOUT_SLOW_MAX, need)
+                b.duration_s = round(b.duration_s * f, 3)
+                if b.camera.path_s:
+                    b.camera.path_s = round(b.camera.path_s * f, 3)
+                mv.why["slowed_x"] = round(f, 2)
+                slowed = True
+        return slowed
 
     def _slow_joined(shots_, ms) -> None:
         """A joined walk-in (its walk-out and door kept whole: the band leaves it) entering faster than

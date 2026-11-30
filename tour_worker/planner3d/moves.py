@@ -250,6 +250,9 @@ BACKOUT_SMALL_M2 = 16.0       # rooms up to this footprint (and every bathroom /
 BACKOUT_CLEAR = 0.2           # m clear it needs (a bathroom's strip of floor)
 BACKOUT_IN = 0.6              # m it starts in from the deepest point (the far wall not in its face)
 BACKOUT_FRONT = (0.6, 0.8)    # m in front it needs at the start / end
+BACKOUT_SLOW_MAX = 2.0        # ... and is slowed by up to this much more time instead
+BACKOUT_KEEP_ROOMS = ("bath", "powder", "ensuite")   # the rooms whose back-out keeps BACKOUT_KEEP_M
+BACKOUT_KEEP_M = 1.1          # m of a back-out's path before the door it always keeps (paced or banded)
 BACKOUT_NEAR = 0.35            # m: its near-lens radius (a bathroom's side walls are always close)
 # a small room looked into from its door: the camera stands DOOR_PAN_IN inside it and pans across it
 # (user 2026-11-27, green house: the bathroom's back-out, then the bedroom walked into, reversed at the
@@ -2953,6 +2956,13 @@ class RoomMoves:
                       "sweep_deg": HOLD_SWEEP})
         return m
 
+    def keeps_door_view(self, m: Move) -> bool:
+        """A bathroom's back-out (BACKOUT_KEEP_ROOMS): seen from 1 m in, past its glass and fittings."""
+        from tour_worker.scoring.rooms import canon
+        room = self.space.room_at(m.eye[-1]) or ""
+        kind_ = canon(self.space.room_types.get(room)) or ""
+        return any(k in kind_ for k in BACKOUT_KEEP_ROOMS)
+
     def to_pace(self, m: Move, dur: float, least: float = PACE_MIN_KEEP) -> None:
         """In place: a candidate at the tour's 3D pace (pace_target, %fw/s; speed_band.BAND_3D) before
         anything judges it - the speed band would play only the last share of a faster move, and the
@@ -2979,6 +2989,16 @@ class RoomMoves:
             keep = min(keep, PACE_PEAK_SHARE * MAX_TURN_DPS / turn_pk)
         if move_pk * keep > PACE_PEAK_SHARE * MAX_MOVE_MPS:
             keep = min(keep, PACE_PEAK_SHARE * MAX_MOVE_MPS / move_pk)
+        if m.kind == "backout" and self.keeps_door_view(m):
+            # a back-out keeps at least its last BACKOUT_KEEP_M before the door - where the room is seen
+            # (user 2026-11-27: the bathroom's back-out trimmed to 0.4 m stared at its frosted screen;
+            # the one kept 1 m in, which the user liked, showed the basin and the shower)
+            L_ = float(np.linalg.norm(np.diff(m.eye, axis=0), axis=1).sum())
+            if L_ > 1e-6:
+                least = max(least, min(1.0, BACKOUT_KEEP_M / L_))
+        if m.kind == "backout" and keep < least - 1e-3:
+            # (held to its last BACKOUT_KEEP_M: slowed by more time instead - the plan takes pace_s)
+            m.why["pace_s"] = round(dur * min(BACKOUT_SLOW_MAX, least / max(keep, 1e-6)), 2)
         if keep < 0.98:
             # never below being seen to move (moves_enough: travel and turn add up) - the pace and
             # that floor are one number (2.5 deg/s), and a slow shot before pulled pans under it
