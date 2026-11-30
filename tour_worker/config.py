@@ -58,9 +58,9 @@ class Settings:
     models_dir: str = os.path.join(REPO_ROOT, "models")
     segment_model: str = "oneformer_coco"
     segment_dir: str | None = None
-    # depth parallax (client item 10) is parked until its tearing is fixed (user 2026-11-26): a plan
-    # asking for it renders flat, with no parallax_prep, unless PARALLAX_ENABLED=1
-    parallax_enabled: bool = False
+    # depth parallax (client item 10): per pixel (parallax/depthwarp.py, user 2026-11-30, option B) -
+    # unparked; PARALLAX_ENABLED=0 renders a plan asking for it flat, with no parallax_prep
+    parallax_enabled: bool = True
     # the HTTP service (tour_worker.service)
     job_concurrency: int = 1
     # tour_segment / tour_plan on threads of their own, beside the renders (service/jobs.LIGHT_JOBS); 0: one queue
@@ -96,7 +96,7 @@ class Settings:
             models_dir=env.get("MODELS_DIR") or os.path.join(REPO_ROOT, "models"),
             segment_model=env.get("SEGMENT_MODEL", "oneformer_coco"),
             segment_dir=env.get("SEGMENT_DIR") or None,
-            parallax_enabled=env.get("PARALLAX_ENABLED", "0").strip().lower() in ("1", "true", "yes"),
+            parallax_enabled=env.get("PARALLAX_ENABLED", "1").strip().lower() in ("1", "true", "yes"),
             job_concurrency=max(1, int(env.get("JOB_CONCURRENCY") or 1)),
             light_job_concurrency=max(0, int(env.get("LIGHT_JOB_CONCURRENCY") or 1)),
             jobs_dir=env.get("JOBS_DIR") or None,

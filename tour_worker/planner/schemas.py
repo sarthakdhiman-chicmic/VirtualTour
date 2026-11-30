@@ -52,6 +52,7 @@ class MotionBlur(BaseModel):
 class Parallax(BaseModel):
     """Depth parallax on photo shots (client review 2026-11-20, item 10; contract.plan.Parallax)."""
     cap_px: float = 16.0
+    method: str = "depth"            # "depth": per pixel (parallax/depthwarp.py); "layers": rigid layers (parallax/shot.py)
 
 
 class OutputParams(BaseModel):

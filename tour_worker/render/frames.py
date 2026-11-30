@@ -274,9 +274,12 @@ class ShotWarp:
         par = getattr(plan.output, "parallax", None)
         if par is not None:
             try:
-                from tour_worker.parallax.shot import ShotParallax
-                self.par = ShotParallax(images, shot.image_uri.split("/")[-1], self.src, self.frames,
-                                        par.cap_px, self.move_progress)
+                if getattr(par, "method", "depth") == "layers":
+                    from tour_worker.parallax.shot import ShotParallax as Drawer
+                else:                                       # per pixel (option B, user 2026-11-30)
+                    from tour_worker.parallax.depthwarp import ShotDepthWarp as Drawer
+                self.par = Drawer(images, shot.image_uri.split("/")[-1], self.src, self.frames,
+                                  par.cap_px, self.move_progress)
                 # layers with live content: all under a moving sky (its cloud shadows fall on the ground
                 # and the house), else those a motion region reaches
                 pad = 0.02 * sw                                 # (the regions' sway reaches a little past their box)
@@ -412,6 +415,10 @@ class ShotWarp:
         time) redrawn through the displaced maps (warpPerspective and remap agree within 1 level).
         With parallax: the layers at fractional frame fr (default f), the live content per layer."""
         src = self.sky.frame(f / self.fps) if self.sky is not None else self.src
+        if self.par is not None and not hasattr(self.par, "homographies"):
+            # per pixel: the live photo (sky, motion regions moved to this frame) is what it samples
+            img = self._live_src(f, step, src) if self.regions else src
+            return self.par.draw(m, f if fr is None else fr, self.ow, self.oh, img)
         if self.par is not None:
             dyn = self.par_dynamic
             live = None

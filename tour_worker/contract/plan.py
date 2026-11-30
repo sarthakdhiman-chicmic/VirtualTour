@@ -60,6 +60,7 @@ class Parallax(BaseModel):
     layers, sliding against each other the way the shot's move goes (tour_worker/parallax). cap_px: the
     near-far disparity over the shot at a 1920-wide copy of the photo."""
     cap_px: float = 16.0
+    method: str = "depth"     # "depth": per pixel from the photo's depth (user 2026-11-30, option B); "layers": rigid layers
     model_config = ConfigDict(extra='ignore')
 
 class OutputConfig(BaseModel):
@@ -508,6 +509,8 @@ def check_parallax(plan: Plan):
     px = plan.output.parallax
     if px is not None and not (0 < px.cap_px <= 48):
         raise ValueError("invalid_plan: output.parallax out of range")
+    if px is not None and px.method not in ("depth", "layers"):
+        raise ValueError("invalid_plan: output.parallax.method must be depth or layers")
 
 def check_easing(plan: Plan):
     valid_easings = {"linear", "ease_in", "ease_out", "ease_in_out"}

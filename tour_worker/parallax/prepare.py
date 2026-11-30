@@ -68,12 +68,37 @@ def save_planes(path: str, planes, z: np.ndarray, shape) -> None:
 
 
 def prepare(plan, images: str, settings, warnings: list) -> dict:
-    """Planes for every photo the plan draws; returns {"photos": n prepared, "seconds": s}."""
+    """Parallax inputs for every photo the plan draws - per pixel ("depth", the default): its depth and
+    background (depthwarp.save_depth); "layers": its planes. Returns {"photos": n prepared, "seconds": s}."""
     from PIL import Image
 
-    from tour_worker.jobs.segment import get_segmenter
+    par = plan.output.parallax
     os.makedirs(os.path.join(images, DIRNAME), exist_ok=True)
     t0, done = time.time(), 0
+    if getattr(par, "method", "depth") != "layers":
+        from tour_worker.parallax.depthwarp import depth_path, save_depth
+        depth = None
+        for name in photo_names(plan):
+            out = depth_path(images, name)
+            if os.path.exists(out):
+                continue
+            try:
+                im = cv2.imread(os.path.join(images, name), cv2.IMREAD_COLOR)
+                if im is None:
+                    raise FileNotFoundError(name)
+                h, w = im.shape[:2]
+                if w > WORK_W:
+                    im = cv2.resize(im, (WORK_W, round(WORK_W * h / w)), interpolation=cv2.INTER_AREA)
+                if depth is None:
+                    depth = get_depth(settings)
+                rgb = Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB))
+                inv = np.array(depth(rgb)["predicted_depth"]).astype(np.float32)
+                save_depth(out, im, inv, float(par.cap_px))
+                done += 1
+            except Exception as e:  # noqa: BLE001 - parallax is an addition: the photo's shots render flat
+                warnings.append(f"enhancement_dropped:{name}:parallax:error_{type(e).__name__}")
+        return {"photos": done, "seconds": round(time.time() - t0, 1), "method": "depth"}
+    from tour_worker.jobs.segment import get_segmenter
     depth = seg = None
     for name in photo_names(plan):
         out = planes_path(images, name)
