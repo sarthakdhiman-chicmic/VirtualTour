@@ -1,5 +1,5 @@
 """The worker as an HTTP service that speaks RunPod's serverless API, so the backend has one client
-for both: only the base URL and the key differ.
+for both: only the base URL differs (the service takes no key).
 
   RunPod     https://api.runpod.ai/v2/<endpoint_id>   (handler.py runs the jobs)
   service    http://<host>:<port>                      (this app runs them, tour_worker.service.jobs)
@@ -10,23 +10,22 @@ for both: only the base URL and the key differ.
                       ?wait=<s>: held open until the job ends (at most STATUS_WAIT_MAX_S), so a
                       client gets the result the moment it is ready (a long poll)
   POST /cancel/{id}   -> {"id", "status"} (only a queued job can be cancelled)
-  GET  /health        -> {"jobs": {...}, "workers": {...}, "version", ...} (no key needed)
+  GET  /health        -> {"jobs": {...}, "workers": {...}, "version", ...}
 
 Unlike RunPod, a request that cannot run (bad job_type, missing fields, a plan that fails its
 checks) is refused at submit with HTTP 400 and the worker's failure shape
 {"status": "failed", "error": {"code", "message"}} - the same codes the job would fail with.
-Every other HTTP error uses that shape too (401 unauthorized, 404 job_not_found)."""
+Every other HTTP error uses that shape too (404 job_not_found)."""
 from __future__ import annotations
 
 import os
 
-import hmac
 import logging
 import socket
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
@@ -66,17 +65,11 @@ def _error(http_status: int, code: str, message: str) -> JSONResponse:
 
 
 def create_app(settings: Settings | None = None, store: JobStore | None = None) -> FastAPI:
-    """The app. Refuses (RuntimeError) to build without WORKER_API_KEY unless
-    WORKER_ALLOW_NO_AUTH=1. store: inject one (tests); default from settings."""
+    """The app. No authentication: callers send no key (user 2026-11-30). store: inject one
+    (tests); default from settings."""
     settings = settings or get_settings()
-    if not settings.api_key and not settings.allow_no_auth:
-        raise RuntimeError("WORKER_API_KEY is not set. Set it, or set WORKER_ALLOW_NO_AUTH=1 "
-                           "for local development without authentication.")
-    if not settings.api_key:
-        log.warning("WORKER_ALLOW_NO_AUTH=1: the service accepts requests without a key")
     store = store or JobStore(concurrency=settings.job_concurrency, jobs_dir=settings.jobs_dir,
                               ttl_s=settings.job_ttl_s, light_concurrency=settings.light_job_concurrency)
-    expected = f"Bearer {settings.api_key}".encode() if settings.api_key else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -93,13 +86,6 @@ def create_app(settings: Settings | None = None, store: JobStore | None = None) 
     app = FastAPI(title="tour-worker", version=package_version(), lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store, app.state.settings = store, settings
-
-    def require_key(request: Request) -> None:
-        if expected is None:
-            return
-        got = request.headers.get("authorization", "").encode()
-        if not hmac.compare_digest(got, expected):
-            raise ServiceError(401, "unauthorized", "send Authorization: Bearer <WORKER_API_KEY>")
 
     @app.exception_handler(ServiceError)
     async def _service_error(request: Request, e: ServiceError):
@@ -135,23 +121,23 @@ def create_app(settings: Settings | None = None, store: JobStore | None = None) 
 
     router = APIRouter()
 
-    @router.post("/run", dependencies=[Depends(require_key)])
+    @router.post("/run")
     def run(body: RunRequest):
         job = _submit(body)
         return {"id": job.id, "status": IN_QUEUE}      # what it was when queued (it may be running now)
 
-    @router.post("/runsync", dependencies=[Depends(require_key)])
+    @router.post("/runsync")
     def runsync(body: RunRequest):
         job = _submit(body)
         return store.wait(job.id, settings.runsync_timeout_s)
 
-    @router.get("/status/{job_id}", dependencies=[Depends(require_key)])
+    @router.get("/status/{job_id}")
     def status(job_id: str, wait: float = 0.0):
         if wait > 0:
             return _status_or_404(job_id, store.wait(job_id, min(wait, settings.status_wait_max_s)))
         return _status_or_404(job_id, store.status(job_id))
 
-    @router.post("/cancel/{job_id}", dependencies=[Depends(require_key)])
+    @router.post("/cancel/{job_id}")
     def cancel(job_id: str):
         return _status_or_404(job_id, store.cancel(job_id))
 

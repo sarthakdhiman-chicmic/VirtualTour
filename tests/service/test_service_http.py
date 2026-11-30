@@ -1,4 +1,4 @@
-"""tour_worker.service.http: RunPod-shaped endpoints, auth, validation, a real tiny render."""
+"""tour_worker.service.http: RunPod-shaped endpoints, no auth, validation, a real tiny render."""
 import hashlib
 import json
 import logging
@@ -14,8 +14,6 @@ from tour_worker.config import REPO_ROOT, Settings
 from tour_worker.service.http import create_app
 from tour_worker.service.jobs import JobStore
 
-KEY = "test-key-123"
-AUTH = {"Authorization": f"Bearer {KEY}"}
 SEGMENT = {"job_type": "tour_segment", "images": [{"photo_id": "p", "uri": "s3://b/p.jpg"}],
            "output_prefix": "s3://b/s/"}
 SIGNED = "https://bucket.s3.amazonaws.com/a.jpg?X-Amz-Credential=AKIA&X-Amz-Signature=SECRETSIG"
@@ -30,7 +28,7 @@ def make_client():
     made = []
 
     def make(runner=None, settings=None, **store_kw):
-        settings = settings or Settings(api_key=KEY)
+        settings = settings or Settings()
         store = JobStore(runner=runner, **store_kw) if (runner or store_kw) else None
         client = TestClient(create_app(settings, store=store))
         client.__enter__()
@@ -44,7 +42,7 @@ def make_client():
 def _poll(client, job_id, timeout=60):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
-        body = client.get(f"/status/{job_id}", headers=AUTH).json()
+        body = client.get(f"/status/{job_id}").json()
         if body["status"] in ("COMPLETED", "FAILED", "CANCELLED"):
             return body
         time.sleep(0.05)
@@ -53,27 +51,14 @@ def _poll(client, job_id, timeout=60):
 
 # ---- auth ----------------------------------------------------------------------------------------
 
-def test_the_app_refuses_to_start_without_a_key():
-    with pytest.raises(RuntimeError, match="WORKER_API_KEY"):
-        create_app(Settings())
-    create_app(Settings(allow_no_auth=True))                             # the local-dev opt-out
-
-
-@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}, {"Authorization": KEY},
-                                     {"Authorization": f"Basic {KEY}"}])
-def test_every_endpoint_but_health_needs_the_key(make_client, headers):
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer anything"}])
+def test_no_endpoint_needs_a_key(make_client, headers):
+    """No authentication (user 2026-11-30): a request with or without an Authorization header is served."""
     c = make_client(runner=lambda inp: {"status": "completed"})
-    for method, path in [("POST", "/run"), ("POST", "/runsync"), ("GET", "/status/x"), ("POST", "/cancel/x")]:
-        r = c.request(method, path, headers=headers, json={"input": SEGMENT})
-        assert r.status_code == 401, path
-        assert r.json() == {"status": "failed", "error": {"code": "unauthorized",
-                                                          "message": "send Authorization: Bearer <WORKER_API_KEY>"}}
+    assert c.post("/run", headers=headers, json={"input": SEGMENT}).status_code == 200
+    for method, path in [("GET", "/status/x"), ("POST", "/cancel/x")]:
+        assert c.request(method, path, headers=headers).status_code == 404, path      # unknown job, not 401
     assert c.get("/health").status_code == 200
-
-
-def test_no_auth_mode_accepts_requests(make_client):
-    c = make_client(settings=Settings(allow_no_auth=True), runner=lambda inp: {"status": "completed"})
-    assert c.post("/run", json={"input": SEGMENT}).status_code == 200
 
 
 # ---- lifecycle -----------------------------------------------------------------------------------
@@ -86,8 +71,8 @@ def test_run_then_status_with_the_router_patched(make_client, monkeypatch):
         seen.append(job)
         return {"status": "completed", "results": {}, "scenes": {}, "warnings": [], "model": "m", "seconds": 0.1}
     monkeypatch.setattr(router, "run_job", fake)
-    c = make_client(settings=Settings(api_key=KEY))                      # the default store and runner
-    r = c.post("/run", headers=AUTH, json={"input": SEGMENT})
+    c = make_client(settings=Settings())                      # the default store and runner
+    r = c.post("/run", json={"input": SEGMENT})
     assert r.status_code == 200
     job_id = r.json()["id"]
     assert r.json() == {"id": job_id, "status": "IN_QUEUE"} and len(job_id) == 32
@@ -100,7 +85,7 @@ def test_run_then_status_with_the_router_patched(make_client, monkeypatch):
 def test_a_failed_job(make_client):
     err = {"code": "image_fetch_failed", "message": "image_fetch_failed: s01"}
     c = make_client(runner=lambda inp: {"status": "failed", "error": err})
-    body = _poll(c, c.post("/run", headers=AUTH, json={"input": SEGMENT}).json()["id"])
+    body = _poll(c, c.post("/run", json={"input": SEGMENT}).json()["id"])
     assert body["status"] == "FAILED" and body["error"] == err and "output" not in body
 
 
@@ -108,58 +93,58 @@ def test_status_wait_holds_until_the_job_ends(make_client):
     """GET /status?wait=: the answer comes the moment the job finishes (a long poll), never later
     than STATUS_WAIT_MAX_S; without wait it answers at once, as before."""
     gate = threading.Event()
-    c = make_client(settings=Settings(api_key=KEY, status_wait_max_s=0.4),
+    c = make_client(settings=Settings(status_wait_max_s=0.4),
                     runner=lambda inp: gate.wait(10) and {"status": "completed"})
-    job_id = c.post("/run", headers=AUTH, json={"input": SEGMENT}).json()["id"]
-    assert c.get(f"/status/{job_id}", headers=AUTH).json()["status"] in ("IN_QUEUE", "IN_PROGRESS")
+    job_id = c.post("/run", json={"input": SEGMENT}).json()["id"]
+    assert c.get(f"/status/{job_id}").json()["status"] in ("IN_QUEUE", "IN_PROGRESS")
     t0 = time.monotonic()
-    body = c.get(f"/status/{job_id}?wait=60", headers=AUTH).json()          # capped at 0.4 s
+    body = c.get(f"/status/{job_id}?wait=60").json()          # capped at 0.4 s
     assert body["status"] == "IN_PROGRESS" and 0.3 <= time.monotonic() - t0 < 5
     threading.Timer(0.2, gate.set).start()
     t0 = time.monotonic()
-    body = c.get(f"/status/{job_id}?wait=60", headers=AUTH).json()
+    body = c.get(f"/status/{job_id}?wait=60").json()
     assert body["status"] == "COMPLETED" and time.monotonic() - t0 < 0.4 + 0.3
-    assert c.get("/status/nope?wait=1", headers=AUTH).status_code == 404
+    assert c.get("/status/nope?wait=1").status_code == 404
 
 
 def test_runsync_waits_and_times_out(make_client):
     gate = threading.Event()
-    c = make_client(settings=Settings(api_key=KEY, runsync_timeout_s=0.3),
+    c = make_client(settings=Settings(runsync_timeout_s=0.3),
                     runner=lambda inp: gate.wait(10) and {"status": "completed"})
     t0 = time.monotonic()
-    r = c.post("/runsync", headers=AUTH, json={"input": SEGMENT})
+    r = c.post("/runsync", json={"input": SEGMENT})
     assert r.status_code == 200 and r.json()["status"] in ("IN_QUEUE", "IN_PROGRESS")
     assert time.monotonic() - t0 < 5
     gate.set()
     assert _poll(c, r.json()["id"])["status"] == "COMPLETED"
-    r = c.post("/runsync", headers=AUTH, json={"input": SEGMENT})             # quick job: the result
+    r = c.post("/runsync", json={"input": SEGMENT})             # quick job: the result
     assert r.json()["status"] == "COMPLETED" and r.json()["output"] == {"status": "completed"}
 
 
 def test_cancel_a_queued_job(make_client):
     gate = threading.Event()
     c = make_client(runner=lambda inp: gate.wait(10) and {"status": "completed"}, concurrency=1)
-    first = c.post("/run", headers=AUTH, json={"input": SEGMENT}).json()["id"]
-    second = c.post("/run", headers=AUTH, json={"input": SEGMENT}).json()["id"]
-    assert c.post(f"/cancel/{second}", headers=AUTH).json() == {"id": second, "status": "CANCELLED"}
+    first = c.post("/run", json={"input": SEGMENT}).json()["id"]
+    second = c.post("/run", json={"input": SEGMENT}).json()["id"]
+    assert c.post(f"/cancel/{second}").json() == {"id": second, "status": "CANCELLED"}
     assert c.get("/health").json()["jobs"]["cancelled"] == 1
     gate.set()
     assert _poll(c, first)["status"] == "COMPLETED"
-    assert c.get(f"/status/{second}", headers=AUTH).json()["status"] == "CANCELLED"
-    r = c.post(f"/cancel/{first}", headers=AUTH)                         # finished: unchanged
+    assert c.get(f"/status/{second}").json()["status"] == "CANCELLED"
+    r = c.post(f"/cancel/{first}")                         # finished: unchanged
     assert r.json() == {"id": first, "status": "COMPLETED"}
 
 
 def test_unknown_jobs_are_404_in_the_failure_shape(make_client):
     c = make_client(runner=lambda inp: {})
-    for r in (c.get("/status/nope", headers=AUTH), c.post("/cancel/nope", headers=AUTH)):
+    for r in (c.get("/status/nope"), c.post("/cancel/nope")):
         assert r.status_code == 404 and r.json()["error"]["code"] == "job_not_found"
     assert c.get("/nowhere").json()["error"]["code"] == "not_found"
 
 
 def test_health(make_client):
     c = make_client(runner=lambda inp: {"status": "completed"}, concurrency=2)
-    _poll(c, c.post("/run", headers=AUTH, json={"input": SEGMENT}).json()["id"])
+    _poll(c, c.post("/run", json={"input": SEGMENT}).json()["id"])
     h = c.get("/health").json()
     assert h["jobs"] == {"inQueue": 0, "inProgress": 0, "completed": 1, "failed": 0, "cancelled": 0}
     assert h["workers"] == {"running": 0, "idle": 2, "concurrency": 2}
@@ -193,7 +178,7 @@ def test_requests_that_cannot_run_are_400_and_never_queued(make_client, body, co
     c = make_client(runner=lambda inp: calls.append(inp) or {"status": "completed"})
     body = body if body is not None else {"input": _bad_plan()}
     for path in ("/run", "/runsync"):
-        r = c.post(path, headers=AUTH, json=body)
+        r = c.post(path, json=body)
         assert r.status_code == 400, r.text
         out = r.json()
         assert set(out) == {"status", "error"} and out["status"] == "failed"
@@ -203,7 +188,7 @@ def test_requests_that_cannot_run_are_400_and_never_queued(make_client, body, co
 
 def test_a_body_that_is_not_json_is_400_and_not_echoed(make_client):
     c = make_client(runner=lambda inp: {})
-    r = c.post("/run", headers={**AUTH, "Content-Type": "application/json"}, content=b'{"input": ' + SIGNED.encode())
+    r = c.post("/run", headers={"Content-Type": "application/json"}, content=b'{"input": ' + SIGNED.encode())
     assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_request"
     assert "SECRETSIG" not in r.text
 
@@ -211,22 +196,22 @@ def test_a_body_that_is_not_json_is_400_and_not_echoed(make_client):
 def test_the_examples_are_accepted(make_client):
     c = make_client(runner=lambda inp: {"status": "completed"})
     for name in ("tour_render.json", "tour_segment.json", "tour_plan.json", "tour_render_3d.json"):
-        assert c.post("/run", headers=AUTH, json={"input": _example(name)}).status_code == 200
+        assert c.post("/run", json={"input": _example(name)}).status_code == 200
 
 
 # ---- logs ----------------------------------------------------------------------------------------
 
-def test_logs_never_hold_the_key_or_signed_urls(make_client, caplog):
+def test_logs_never_hold_signed_urls(make_client, caplog):
     caplog.set_level(logging.DEBUG)
     msg = f"image_fetch_failed: could not fetch {SIGNED}"
     c = make_client(runner=lambda inp: {"status": "failed", "error": {"code": "image_fetch_failed", "message": msg}})
     req = {**_example("tour_render.json"), "job_id": "caller-1", "image_urls": {"a.jpg": SIGNED}}
-    r = c.post("/run", headers=AUTH, json={"input": req, "webhook": "http://127.0.0.1:9/hook?token=HOOKTOKEN"})
+    r = c.post("/run", json={"input": req, "webhook": "http://127.0.0.1:9/hook?token=HOOKTOKEN"})
     body = _poll(c, r.json()["id"])
     assert body["error"]["message"] == msg                # the caller gets its own error unchanged
     time.sleep(0.2)
     assert "image_fetch_failed" in caplog.text and r.json()["id"] in caplog.text
-    for secret in ("SECRETSIG", "AKIA", "HOOKTOKEN", KEY):
+    for secret in ("SECRETSIG", "AKIA", "HOOKTOKEN"):
         assert secret not in caplog.text
 
 
@@ -249,8 +234,8 @@ def test_a_real_tiny_render_through_the_service(make_client, monkeypatch, tmp_pa
             "provenance": {"scoring_config_version": "1", "planner_config_version": "1"}}
     canon = json.dumps(plan, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
     plan["provenance"]["plan_hash"] = hashlib.sha256(canon.encode()).hexdigest()
-    c = make_client(settings=Settings(api_key=KEY))
-    r = c.post("/run", headers=AUTH, json={"input": {"job_type": "tour_render", "plan": plan,
+    c = make_client(settings=Settings())
+    r = c.post("/run", json={"input": {"job_type": "tour_render", "plan": plan,
                                                      "output_prefix": "s3://bucket/out/"}})
     body = _poll(c, r.json()["id"], timeout=120)
     assert body["status"] == "COMPLETED", body
@@ -274,8 +259,8 @@ def test_a_real_tour_plan_through_the_service(make_client, tmp_path):
         cv2.line(img, (int(rng.integers(0, 540)), 0), (int(rng.integers(0, 540)), 359), (20, 20, 20), 3)
         cv2.imwrite(str(tmp_path / f"p{i}.jpg"), img)
         photos.append({"photo_id": f"img_{i}", "uri": f"file://{tmp_path}/p{i}.jpg", "room_type": rt})
-    c = make_client(settings=Settings(api_key=KEY))
-    body = c.post("/runsync", headers=AUTH, json={"input": {
+    c = make_client(settings=Settings())
+    body = c.post("/runsync", json={"input": {
         "job_type": "tour_plan", "listing_id": "L1", "photos": photos}}).json()
     assert body["status"] == "COMPLETED", body
     TourPlanResult.model_validate(body["output"])

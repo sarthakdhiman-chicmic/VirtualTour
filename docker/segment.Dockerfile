@@ -3,7 +3,7 @@
 # downloads them). Build from the repo root:
 #   docker build -f docker/segment.Dockerfile -t tour-worker-segment .
 #   ... --build-arg TORCH_EXTRA=segment      CPU PyTorch instead (local development, no GPU)
-# Default: the HTTP service on :8000 (needs WORKER_API_KEY).
+# Default: the HTTP service on :8000 (no key).
 # RunPod serverless (GPU): same image, container start command `python -u handler.py`.
 # The PyTorch cu126 wheels bring their own CUDA runtime; the base image only needs to expose the
 # host's NVIDIA driver (the NVIDIA container runtime does that, as on RunPod).

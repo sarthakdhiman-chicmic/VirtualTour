@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # tour_render worker: OpenCV + ffmpeg, no PyTorch. Build from the repo root:
 #   docker build -f docker/render.Dockerfile -t tour-worker-render .
-# Default: the HTTP service (python -m tour_worker.service) on :8000 - needs WORKER_API_KEY.
+# Default: the HTTP service (python -m tour_worker.service) on :8000 (no key).
 # RunPod serverless: same image, container start command `python -u handler.py`.
 FROM python:3.12-slim-bookworm
 

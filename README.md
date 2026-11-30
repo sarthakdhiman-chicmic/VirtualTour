@@ -363,8 +363,6 @@ The HTTP service (`python -m tour_worker.service`) adds these; `handler.py` igno
 
 | variable | default | meaning |
 |---|---|---|
-| `WORKER_API_KEY` | (unset) | the key callers send as `Authorization: Bearer <key>` on every endpoint but `/health`. Unset: the service refuses to start, unless `WORKER_ALLOW_NO_AUTH=1`. |
-| `WORKER_ALLOW_NO_AUTH` | `0` | `1`: run without a key (local development only) |
 | `JOB_CONCURRENCY` | `1` | jobs run at once. Keep 1 for renders: one render already uses every CPU it is given (`PREWARP_WORKERS`). |
 | `LIGHT_JOB_CONCURRENCY` | `1` | `tour_segment` / `tour_plan` jobs run on threads of their own, beside the renders, so a quick job never waits behind a render. `0`: one queue for everything. |
 | `JOBS_DIR` | (unset) | folder for job records (one JSON per job) so statuses survive a restart. Unset: memory only. The images set `/var/lib/tour-worker/jobs`. |
@@ -385,10 +383,10 @@ and the key change:
 | deployment | entry | base URL | key |
 |---|---|---|---|
 | RunPod serverless | `python -u handler.py` | `https://api.runpod.ai/v2/<endpoint_id>` | the RunPod API key |
-| service container | `python -m tour_worker.service` | `http://<host>:8000` | `WORKER_API_KEY` |
+| service container | `python -m tour_worker.service` | `http://<host>:8000` | none (no auth) |
 
 ```bash
-WORKER_API_KEY=dev-key python -m tour_worker.service           # needs the http extra
+python -m tour_worker.service                                  # needs the http extra
 ```
 
 One process per container: jobs and their statuses live in the process (`JOBS_DIR` keeps the
@@ -396,7 +394,7 @@ records). Scale with more containers; each one is its own base URL.
 
 ### Endpoints
 
-Every endpoint but `/health` needs `Authorization: Bearer <WORKER_API_KEY>`. Times are in
+No endpoint needs a key (no authentication). Times are in
 milliseconds, ids are 32 hex characters.
 
 `POST /run`: queue a job. The body is RunPod's: `input` is the job request (see
@@ -476,9 +474,9 @@ The Dockerfiles have not been built yet (they were written without a Docker daem
 docker build -f docker/render.Dockerfile  -t tour-worker-render .     # python 3.12-slim + ffmpeg, no torch
 docker build -f docker/segment.Dockerfile -t tour-worker-segment .    # CUDA 12.6 torch, COCO weights baked in
 docker build -f docker/segment.Dockerfile -t tour-worker-segment .
-docker run -p 8000:8000 -e WORKER_API_KEY=... -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
+docker run -p 8000:8000 -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
     -e AWS_DEFAULT_REGION=... tour-worker-render
-docker compose -f docker/compose.yaml up --build                      # local: render on :8000, key dev-key
+docker compose -f docker/compose.yaml up --build                      # local: render on :8000
 docker compose -f docker/compose.yaml --profile segment up --build    # + segment (CPU torch) on :8001
 ```
 
@@ -505,7 +503,7 @@ pod's own pinned GPU stack (torch, CUDA, gsplat), and runs as a plain process. `
 git clone <worker repo> && cd tour-worker && git checkout <branch>
 PYTHON=<python of the env that has torch + gsplat> tools/runpod/setup.sh   # WITH_SEGMENT=1 for tour_segment
 cp tools/runpod/worker.env.example worker.env
-$EDITOR worker.env                                     # WORKER_API_KEY, AWS keys
+$EDITOR worker.env                                     # AWS keys
 . tools/runpod/env.sh                                  # load the settings into this shell
 .venv-pod/bin/python -m tools.runpod.preflight --tests \
     --s3-prefix s3://<bucket>/virtual_tour/splat_demo/preflight/ \
@@ -528,9 +526,9 @@ Each bench run is a new process, so it downloads the scene again (nothing is kep
 
 - **Backend settings:**
   - `TOUR_WORKER_TRANSPORT="http"`: the backend calls `TOUR_RENDER_WORKER_URL` /
-    `TOUR_SEGMENT_WORKER_URL` (e.g. `http://<host>:8000`) with `TOUR_*_WORKER_KEY`.
+    `TOUR_SEGMENT_WORKER_URL` (e.g. `http://<host>:8000`), no key.
   - `TOUR_WORKER_TRANSPORT="runpod"`: it calls `RUNPOD_ENDPOINT_URL` + `RUNPOD_TOUR_RENDER_PATH` /
-    `RUNPOD_TOUR_SEGMENT_PATH` with `RUNPOD_API_KEY`. The service answers under those prefixes
+    `RUNPOD_TOUR_SEGMENT_PATH`, no key. The service answers under those prefixes
     (`SERVICE_PREFIXES`).
 - **One process per host.** Jobs and their statuses live in the service process; `JOBS_DIR`
   keeps the records across restarts. Behind a proxy with several hosts, every `/status` for a
@@ -543,7 +541,7 @@ Each bench run is a new process, so it downloads the scene again (nothing is kep
   `python -m tools.timing_report` on the tour job's `extra["timings"]`.
 
 **Serverless (queue) endpoint.** Deploy the same image as a serverless endpoint with the container start command
-`python -u handler.py` (RunPod runs the handler; `WORKER_API_KEY` and the service settings are
+`python -u handler.py` (RunPod runs the handler; the service settings are
 not used). The segment image needs a GPU worker; the render image runs on CPU. The request and
 result JSON are identical; two differences the client must allow for:
 

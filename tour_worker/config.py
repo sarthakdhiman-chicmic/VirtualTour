@@ -24,9 +24,6 @@ Every setting, its environment variable and default (also in README.md):
 
 The HTTP service (python -m tour_worker.service; handler.py, the RunPod entry, ignores these):
 
-  WORKER_API_KEY       (unset)    the key callers send as "Authorization: Bearer <key>" (every
-                                  endpoint but /health). Unset: the service refuses to start ...
-  WORKER_ALLOW_NO_AUTH "0"        ... unless this is "1" (local development only: no auth at all)
   JOB_CONCURRENCY      1          jobs run at once (a render already uses every CPU it is given)
   JOBS_DIR             (unset)    folder to keep job records in (one JSON per job), so statuses
                                   survive a restart; unset: in memory only
@@ -47,7 +44,7 @@ from __future__ import annotations
 
 import functools
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Mapping
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -65,8 +62,6 @@ class Settings:
     # asking for it renders flat, with no parallax_prep, unless PARALLAX_ENABLED=1
     parallax_enabled: bool = False
     # the HTTP service (tour_worker.service)
-    api_key: str | None = field(default=None, repr=False)     # never in a repr / log
-    allow_no_auth: bool = False
     job_concurrency: int = 1
     # tour_segment / tour_plan on threads of their own, beside the renders (service/jobs.LIGHT_JOBS); 0: one queue
     light_job_concurrency: int = 1
@@ -102,8 +97,6 @@ class Settings:
             segment_model=env.get("SEGMENT_MODEL", "oneformer_coco"),
             segment_dir=env.get("SEGMENT_DIR") or None,
             parallax_enabled=env.get("PARALLAX_ENABLED", "0").strip().lower() in ("1", "true", "yes"),
-            api_key=env.get("WORKER_API_KEY") or None,
-            allow_no_auth=env.get("WORKER_ALLOW_NO_AUTH", "") == "1",
             job_concurrency=max(1, int(env.get("JOB_CONCURRENCY") or 1)),
             light_job_concurrency=max(0, int(env.get("LIGHT_JOB_CONCURRENCY") or 1)),
             jobs_dir=env.get("JOBS_DIR") or None,

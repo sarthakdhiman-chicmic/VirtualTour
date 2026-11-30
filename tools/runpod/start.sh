@@ -25,7 +25,6 @@ mkdir -p "$RUN_DIR"
 
 load_env() {
     . "$REPO/tools/runpod/env.sh" || exit 1
-    : "${WORKER_API_KEY:?WORKER_API_KEY must be set in $ENV_FILE}"
 }
 running() { [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; }
 health() { curl -fsS "http://127.0.0.1:${PORT:-8000}/health" && echo; }
