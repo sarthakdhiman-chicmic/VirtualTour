@@ -1,7 +1,7 @@
-# Local development: the render worker as an HTTP service on http://localhost:8000.
+# Local development: the render worker as an HTTP service on http://localhost:8002.
 #   docker compose -f docker/compose.yaml up --build
 #   docker compose -f docker/compose.yaml --profile segment up --build    # + segmentation on :8001 (CPU)
-# Call it like RunPod: base URL http://localhost:8000 (no key).
+# Call it like RunPod: base URL http://localhost:8002 (no key).
 # AWS credentials come from your shell (needed for s3:// images and outputs).
 services:
   render:
@@ -9,7 +9,7 @@ services:
       context: ..
       dockerfile: docker/render.Dockerfile
     ports:
-      - "8000:8000"
+      - "8002:8002"
     environment:
       JOB_CONCURRENCY: "1"
       PREWARP_WORKERS: ${PREWARP_WORKERS:-}

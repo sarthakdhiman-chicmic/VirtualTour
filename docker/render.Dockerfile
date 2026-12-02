@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # tour_render worker: OpenCV + ffmpeg, no PyTorch. Build from the repo root:
 #   docker build -f docker/render.Dockerfile -t tour-worker-render .
-# Default: the HTTP service (python -m tour_worker.service) on :8000 (no key).
+# Default: the HTTP service (python -m tour_worker.service) on :8002 (no key).
 # RunPod serverless: same image, container start command `python -u handler.py`.
 FROM python:3.12-slim-bookworm
 
@@ -34,10 +34,10 @@ ENV PATH=/opt/venv/bin:$PATH \
     MODELS_DIR=/models \
     JOBS_DIR=/var/lib/tour-worker/jobs \
     HOST=0.0.0.0 \
-    PORT=8000
+    PORT=8002
 
-EXPOSE 8000
+EXPOSE 8002
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8000\")}/health', timeout=4)"
+  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8002\")}/health', timeout=4)"
 
 CMD ["python", "-m", "tour_worker.service"]

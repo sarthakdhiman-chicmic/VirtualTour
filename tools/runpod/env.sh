@@ -19,7 +19,7 @@ set -a
 MODELS_DIR="${MODELS_DIR:-$POD_DIR/models}"
 JOBS_DIR="${JOBS_DIR:-$POD_DIR/run/jobs}"
 HOST="${HOST:-0.0.0.0}"
-PORT="${PORT:-8000}"
+PORT="${PORT:-8002}"
 SPLAT_BACKEND="${SPLAT_BACKEND:-gsplat}"
 # gsplat builds its CUDA kernels on first use: torch runs `ninja` from PATH (the venv has it), and
 # keeps the build in TORCH_EXTENSIONS_DIR - on the volume, so a pod restart does not rebuild it

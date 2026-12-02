@@ -369,7 +369,7 @@ The HTTP service (`python -m tour_worker.service`) adds these; `handler.py` igno
 | `JOB_TTL_S` | `86400` | seconds a finished job's status is kept; then `/status` is 404 |
 | `RUNSYNC_TIMEOUT_S` | `300` | seconds `POST /runsync` waits before it returns the job's current status |
 | `HOST` | `127.0.0.1` | listen address (the images set `0.0.0.0`) |
-| `PORT` | `8000` | listen port |
+| `PORT` | `8002` | listen port |
 
 boto3 reads the AWS credentials and region itself (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 `AWS_DEFAULT_REGION`, or an instance role).
@@ -383,7 +383,7 @@ and the key change:
 | deployment | entry | base URL | key |
 |---|---|---|---|
 | RunPod serverless | `python -u handler.py` | `https://api.runpod.ai/v2/<endpoint_id>` | the RunPod API key |
-| service container | `python -m tour_worker.service` | `http://<host>:8000` | none (no auth) |
+| service container | `python -m tour_worker.service` | `http://<host>:8002` | none (no auth) |
 
 ```bash
 python -m tour_worker.service                                  # needs the http extra
@@ -474,13 +474,13 @@ The Dockerfiles have not been built yet (they were written without a Docker daem
 docker build -f docker/render.Dockerfile  -t tour-worker-render .     # python 3.12-slim + ffmpeg, no torch
 docker build -f docker/segment.Dockerfile -t tour-worker-segment .    # CUDA 12.6 torch, COCO weights baked in
 docker build -f docker/segment.Dockerfile -t tour-worker-segment .
-docker run -p 8000:8000 -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
+docker run -p 8002:8002 -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
     -e AWS_DEFAULT_REGION=... tour-worker-render
-docker compose -f docker/compose.yaml up --build                      # local: render on :8000
+docker compose -f docker/compose.yaml up --build                      # local: render on :8002
 docker compose -f docker/compose.yaml --profile segment up --build    # + segment (CPU torch) on :8001
 ```
 
-Both images run as a non-root user, default to the HTTP service on port 8000 and have a
+Both images run as a non-root user, default to the HTTP service on port 8002 and have a
 `HEALTHCHECK` on `/health`. The segment image sets `HF_HUB_OFFLINE=1`: the weights are in the
 image, and a missing checkpoint fails at once instead of downloading.
 
@@ -526,7 +526,7 @@ Each bench run is a new process, so it downloads the scene again (nothing is kep
 
 - **Backend settings:**
   - `TOUR_WORKER_TRANSPORT="http"`: the backend calls `TOUR_RENDER_WORKER_URL` /
-    `TOUR_SEGMENT_WORKER_URL` (e.g. `http://<host>:8000`), no key.
+    `TOUR_SEGMENT_WORKER_URL` (e.g. `http://<host>:8002`), no key.
   - `TOUR_WORKER_TRANSPORT="runpod"`: it calls `RUNPOD_ENDPOINT_URL` + `RUNPOD_TOUR_RENDER_PATH` /
     `RUNPOD_TOUR_SEGMENT_PATH`, no key. The service answers under those prefixes
     (`SERVICE_PREFIXES`).
