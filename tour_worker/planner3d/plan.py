@@ -51,6 +51,8 @@ DOOR_LEAD = 0.6               # m before a room's door a walk in through it alwa
 SYNC_HEADROOM = 0.88          # the cap is met before the sync with this share of it
 TAKE_PACE_FLEX = 0.15        # a walk in a take may run this much faster / slower to put its door on the beat
 MIN_SHOT_S = 3.0              # s a shot plays at least (client item 9)
+SHOT_MAX_S = 8.0              # s a shot plays at most ...
+SHOT_MAX_THROUGH_S = 12.0     # ... a fly-through into the next room at most this (client review 2026-12-11 item 9)
 JOIN_MAX_S = 10.0             # s the bridge from a walk-in to the room's first scene may take ...
 JOIN_MAX_TURN_DEG = 100.0     # ... and deg it may turn - else the walk-in stays the room's opening
 JOIN_STRETCH_MAX = 1.5        # a joined walk-in may take this much longer to enter at the cut's pace
@@ -1037,6 +1039,31 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
         if sel.kind != "detail" and spare.get(sel.room_key):
             add = min(spare.pop(sel.room_key), c3.shot_max_s - sel.final_duration)
             sel.final_duration = round(sel.final_duration + max(0.0, add), 2)
+
+    # client review 2026-12-11 item 9: every shot runs 3 to 8 s, except a fly-through from one room into the next
+    # (a flight through a door), which may run up to 12 s. A longer shot has its start dropped at the pace it plays
+    # (trim_move_start: the way in goes with its time, the end it frames and the pace stay) - its END when it is
+    # joined on to the shot before it (a seamless take keeps its start); a back-out cannot be trimmed under its
+    # door-keeping path (BACKOUT_KEEP_M at its pace), and a move joined at both ends cannot be trimmed at all
+    # (shot_over_limit warning).
+    from tour_worker.planner3d.moves import trim_move_start as _trim
+    for sel, mv in moves:
+        if sel.kind == "detail":
+            continue
+        # (the music sync may cut a shot up to a handle past its planned length: planned a handle under the limit)
+        limit = (SHOT_MAX_THROUGH_S if mv.kind == "through" else SHOT_MAX_S) - handle
+        own = sel.final_duration - handle
+        if own <= limit + 0.05:
+            continue
+        j_in, j_out = bool(mv.why.get("seamless_in")), bool(mv.why.get("seamless_out"))
+        floor = float(mv.why.get("pace_s") or 0.0)           # (a held back-out: the time its kept path needs)
+        to = max(limit, floor - handle) + handle
+        if (j_in and j_out) or to >= sel.final_duration - 0.05:
+            warnings.append(f"shot_over_limit:{sel.room_key}:{mv.kind}:{own:.1f}s")
+            continue
+        _trim(mv, to / sel.final_duration, end=j_in and not j_out)
+        mv.why["trimmed_to_limit_from_s"] = round(sel.final_duration, 2)
+        sel.final_duration = round(to, 2)
 
     def _finish(moves_):
         """The shots of moves_ as they will play - fitted, synced to the music, in the speed band,

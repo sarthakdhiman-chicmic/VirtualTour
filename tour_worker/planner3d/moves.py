@@ -187,7 +187,7 @@ FLIGHT_PACE = (0.25, 0.45)    # m/s: a leg flies at the previous shot's pace, wi
 # faster, the speed band kept only a quarter of it and the walk through the door was lost (user
 # 2026-11-27, green house study); the room's next shot shows the room
 THROUGH_PACE = 0.22           # m/s: the 3D band's walk (0.18 left joined room changes 2-3 s long each, 2026-11-27)
-THROUGH_S_MAX = 14.0          # s a through flight may last at THROUGH_PACE (a longer way there: the band trims its start)
+THROUGH_S_MAX = 12.0          # s a through flight may last at THROUGH_PACE (a longer way there: the band trims its start); client review 2026-12-11 item 9: 12 s at most
 THROUGH_TURN_DPS = 3.0        # deg/s its turn onto the room may reach
 # the flight through a door is the room's opening shot - one move: under the doorway, on into the
 # room and onto what it holds, never cut to another angle of the room just past the door (user
@@ -356,16 +356,18 @@ def move_motion(m, end: bool, back: float = 0.0, span: float = 0.0):
                   float(v @ fwd) / REF_DEPTH_M * 0.5)
 
 
-def trim_move_start(m, keep: float) -> None:
+def trim_move_start(m, keep: float, end: bool = False) -> None:
     """In place: m with only the last `keep` share of its path (by the renderer's arc measure: the
-    eye's travel + TARGET_WEIGHT x the aim's), resampled to its sample count."""
+    eye's travel + TARGET_WEIGHT x the aim's), resampled to its sample count. end=True: the FIRST `keep`
+    share instead (its end dropped - a move joined on at its start keeps that start)."""
     from tour_worker.scene.camera import TARGET_WEIGHT
     eye3, tgt = m.eye3, np.asarray(m.tgt, float)
     step = np.linalg.norm(np.diff(eye3, axis=0), axis=1) + TARGET_WEIGHT * np.linalg.norm(np.diff(tgt, axis=0), axis=1)
     arc = np.r_[0.0, np.cumsum(step)]
     if arc[-1] < 1e-9:
         return
-    u = np.linspace((1.0 - keep) * arc[-1], arc[-1], len(m.eye))
+    lo_, hi_ = (0.0, keep) if end else (1.0 - keep, 1.0)
+    u = np.linspace(lo_ * arc[-1], hi_ * arc[-1], len(m.eye))
     m.eye = np.c_[[np.interp(u, arc, m.eye[:, j]) for j in range(2)]].T
     m.tgt = np.c_[[np.interp(u, arc, tgt[:, j]) for j in range(3)]].T
     if m.z is not None:
