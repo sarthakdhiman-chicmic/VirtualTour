@@ -32,7 +32,7 @@ The HTTP service (python -m tour_worker.service; handler.py, the RunPod entry, i
   STATUS_WAIT_MAX_S    85         the longest GET /status?wait= holds a request open (under the
                                   RunPod proxy's ~100 s limit): the result returns as the job ends
   HOST                 127.0.0.1  address the service listens on (the Docker images set 0.0.0.0)
-  PORT                 8002       its port
+  PORT                 8000       its port
   SERVICE_PREFIXES     (unset)    extra path prefixes the routes also answer under, comma
                                   separated, e.g. "/tour/render,/tour/segment": the backend's
                                   RUNPOD_ENDPOINT_URL + RUNPOD_TOUR_*_PATH routed here
@@ -70,7 +70,7 @@ class Settings:
     runsync_timeout_s: float = 300.0
     status_wait_max_s: float = 85.0
     host: str = "127.0.0.1"
-    port: int = 8002
+    port: int = 8000
     service_prefixes: tuple[str, ...] = ()
     # 3D tours (plan 1.6; tour_worker/render/splat_shot.py)
     splat_backend: str = "auto"
@@ -107,7 +107,7 @@ class Settings:
             runsync_timeout_s=max(0.0, float(env.get("RUNSYNC_TIMEOUT_S") or 300)),
             status_wait_max_s=max(0.0, float(env.get("STATUS_WAIT_MAX_S") or 85)),
             host=env.get("HOST") or "127.0.0.1",
-            port=int(env.get("PORT") or 8002),
+            port=int(env.get("PORT") or 8000),
             service_prefixes=tuple("/" + p.strip().strip("/") for p in (env.get("SERVICE_PREFIXES") or "").split(",")
                                    if p.strip().strip("/")),
             splat_backend=(env.get("SPLAT_BACKEND") or "auto").strip().lower(),

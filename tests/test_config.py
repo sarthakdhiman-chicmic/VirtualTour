@@ -30,7 +30,7 @@ def test_read_once(monkeypatch):
 def test_service_settings():
     s = Settings.from_env({})
     assert (s.job_concurrency, s.jobs_dir, s.job_ttl_s, s.runsync_timeout_s,
-            s.host, s.port) == (1, None, 86400.0, 300.0, "127.0.0.1", 8002)
+            s.host, s.port) == (1, None, 86400.0, 300.0, "127.0.0.1", 8000)
     s = Settings.from_env({"JOB_CONCURRENCY": "2",
                            "JOBS_DIR": "/j", "JOB_TTL_S": "60", "RUNSYNC_TIMEOUT_S": "5", "HOST": "0.0.0.0",
                            "PORT": "9000"})

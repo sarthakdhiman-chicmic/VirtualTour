@@ -27,7 +27,7 @@ load_env() {
     . "$REPO/tools/runpod/env.sh" || exit 1
 }
 running() { [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; }
-health() { curl -fsS "http://127.0.0.1:${PORT:-8002}/health" && echo; }
+health() { curl -fsS "http://127.0.0.1:${PORT:-8000}/health" && echo; }
 follow() {
     # from the start of the last job's block (or the last 20 lines), then new lines as they come
     local from
