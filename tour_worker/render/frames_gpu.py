@@ -38,14 +38,14 @@ class _DrawSlots:
         self.free: list = []
 
 
-_SLOTS = _DrawSlots(int(os.environ.get("TOUR_GPU_DRAW_SLOTS", "1") or 1))
+_SLOTS = _DrawSlots(int(os.environ.get("TOUR_GPU_DRAW_SLOTS", "2") or 2))
 
 
 def set_draw_slots(n: int | None) -> int:
     """Set the number of concurrent frame draws (None: the TOUR_GPU_DRAW_SLOTS default); returns it. Call it
     between renders, not during one."""
     global _SLOTS
-    _SLOTS = _DrawSlots(n if n else int(os.environ.get("TOUR_GPU_DRAW_SLOTS", "1") or 1))
+    _SLOTS = _DrawSlots(n if n else int(os.environ.get("TOUR_GPU_DRAW_SLOTS", "2") or 2))
     return _SLOTS.n
 
 
