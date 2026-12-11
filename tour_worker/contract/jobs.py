@@ -37,6 +37,9 @@ class TourRenderRequest(_Request):
     # tuning only: frames drawn on the GPU at once (1-8; each in its own CUDA stream) instead of
     # TOUR_GPU_DRAW_SLOTS (default 1) - to time it without a restart
     draw_slots: Optional[int] = Field(default=None, ge=1, le=8)
+    # tuning only: every thread's stack sampled during the render (tour_worker/stack_sampler.py); the most-sampled
+    # lines in the timings (stack_profile) - where the wall time goes when a profiler cannot attach
+    stack_profile: bool = False
 
 
 class SegmentImage(BaseModel):

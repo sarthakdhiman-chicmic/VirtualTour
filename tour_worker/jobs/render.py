@@ -188,9 +188,17 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             preset["draw_profile"] = True
         if request.get("draw_slots"):            # frames drawn on the GPU at once (tuning; default TOUR_GPU_DRAW_SLOTS)
             preset["draw_slots"] = int(request["draw_slots"])
-        out_path = render_direct(plan, workdir, warnings=warnings, music_path=music_path, voice_path=voice_path,
-                                 workers=settings.render_workers, timings=sw, progress=chunks_done,
-                                 photo_device=dev, **three_d, **preset)
+        import contextlib
+        sampler = None
+        if request.get("stack_profile"):         # where the wall time goes, every thread sampled (tuning)
+            from tour_worker.stack_sampler import StackSampler
+            sampler = StackSampler()
+        with sampler if sampler is not None else contextlib.nullcontext():
+            out_path = render_direct(plan, workdir, warnings=warnings, music_path=music_path, voice_path=voice_path,
+                                     workers=settings.render_workers, timings=sw, progress=chunks_done,
+                                     photo_device=dev, **three_d, **preset)
+        if sampler is not None:
+            sw.info["stack_profile"] = sampler.summary()
 
         sw.lap()
         verify(out_path, plan)
