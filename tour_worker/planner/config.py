@@ -146,14 +146,18 @@ class PlannerConfig(BaseModel):
         "curtain": "fabric_sway", "potted_plant": "foliage_sway",
         "tree": "canopy_flutter", "water": "calm_water",
         # ADE20K OneFormer (2026-10-16): "plant" covers potted plants AND outdoor shrubs (still:
-        # perceptual_still_outdoors). A lit fire ("fire" -> "fire_flicker") is held still: it did not
+        # perceptual_allowed_*). A lit fire ("fire" -> "fire_flicker") is held still: it did not
         # read as real (client review 2026-11-20, item 15); the effect stays for a later pass
         "plant": "foliage_sway",
         # the sky (2026-10-27): clouds drift (2% of the photo width per second) and billow
         "sky": "sky_drift",
     }
-    # effects never planned in outdoor shots (shrubs and hedges stay still - user decision)
-    perceptual_still_outdoors: tuple[str, ...] = ("foliage_sway",)
+    # what may move, by the shot's setting (client review item 3, next delivery): indoors only curtains
+    # move, plus what is seen outside through the windows (sky, trees, water) - never a plant, however
+    # accurate its mask (a metal palm sculpture bent as a "plant", boosted up to 2.5x). Outdoors the trees,
+    # water and sky move; shrubs and hedges stay still (user decision). foliage_sway is in neither list.
+    perceptual_allowed_indoors: tuple[str, ...] = ("fabric_sway", "sky_drift", "canopy_flutter", "calm_water")
+    perceptual_allowed_outdoors: tuple[str, ...] = ("sky_drift", "canopy_flutter", "calm_water")
     perceptual_outdoor_rooms: tuple[str, ...] = (
         "exterior", "front_exterior", "facade", "aerial", "backyard", "balcony", "patio",
         "outdoor_patio", "deck", "pool_area", "garden",

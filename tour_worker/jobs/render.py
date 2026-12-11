@@ -267,11 +267,25 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             "stills": stills,
             "continuity": {"summary": continuity.summary(cuts), "cuts": cuts},
             "sky": _sky_report(plan, warnings),
+            "motion": _motion_report(plan),
             "timings": sw.result(),
             "error": None
         }
     except Exception as e:
         return from_exception(e)
+
+
+def _motion_report(plan) -> list[dict]:
+    """Every animated region per shot with its class, effect and the shot's interior / exterior setting
+    (client review item 3): what moves, and under which rule."""
+    rows = []
+    for shot in plan.shots:
+        regions = shot.motion_regions or []
+        rows.append({"shot_id": shot.shot_id, "room_type": shot.room_type,
+                     "setting": next((r.setting for r in regions if r.setting), None),
+                     "regions": [{"id": r.id, "class": r.label, "effect": r.effect, "amplitude_px": r.amplitude_px}
+                                 for r in regions]})
+    return rows
 
 
 def _sky_report(plan, warnings: list) -> list[dict]:

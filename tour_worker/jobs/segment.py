@@ -43,10 +43,11 @@ def get_segmenter(settings: Settings):
 # Bump when the regions or scenes this job returns change for the same models (class maps,
 # merges such as the one sky region, mask clean-up): the backend caches results per photo
 # under segment_version and reuses them only while it matches.
-SEGMENT_VERSION = "4"      # 2: Mask2Former with the water / fireplace refinements (2026-11-11)
+SEGMENT_VERSION = "5"      # 2: Mask2Former with the water / fireplace refinements (2026-11-11)
                            # 3: water keeps the model mask, freezes only walls / rims above the waterline
                            #    (checked on 104 varied water photos, 2026-11-11)
                            # 4: OneFormer COCO, common class names, no fireplace pass (2026-11-20)
+                           # 5: water masks lose a margin around bridges, boats, buildings and shore (2026-12-11)
 
 
 def segment_version(settings: Settings) -> str:

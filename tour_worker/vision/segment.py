@@ -63,6 +63,14 @@ def model_id(model: str = DEFAULT_MODEL) -> str:
     return f"{m['id']}@{m['revision'][:10]}"
 
 
+# What is not water but stands in or at it (client review next delivery, item 5: a distant bridge rippled with
+# the water of the 8K demo's office shot): taken out of every water region, with a margin so the ripple never
+# drags its pixels. The panoptic ids do not overlap, so this removes the band around them, not their own pixels.
+NOT_WATER = {"bridge", "boat", "building", "house", "roof", "tower", "railroad", "road", "sidewalk", "fence",
+             "wall", "rock", "sand", "gravel", "earth", "grass", "tree", "mountain", "person", "surfboard",
+             "bench", "umbrella", "dock", "pier", "stairs", "railing", "pole", "light"}
+WATER_MARGIN = 0.004       # that band, as a share of the photo's long side (about 8 px of 2048)
+
 MAX_SIDE = 2048            # long side the masks are produced at (memory; the planner reads `space`)
 MIN_PART_AREA = 0.003      # parts smaller than 0.3% of the photo are dropped
 MIN_SCORE = 0.5
@@ -136,18 +144,34 @@ class Segmenter:
         sh, sw = bgr.shape[:2]
         regions = segments_to_regions(seg, info, self.id2label, (sw, sh), self.class_map)
         scene = scene_summary(seg, info, self.id2label, (sw, sh))
-        return refine_regions(bgr, regions), scene
+        return refine_regions(bgr, regions, not_water_mask(seg, info, self.id2label)), scene
 
 
-def refine_regions(bgr: np.ndarray, regions: list[dict]) -> list[dict]:
+def not_water_mask(seg: np.ndarray, segments_info: list[dict], id2label: dict) -> np.ndarray:
+    """(h, w) bool: the pixels of the bridges, boats, buildings, shore and the like (NOT_WATER), grown by
+    WATER_MARGIN of the long side."""
+    m = np.zeros(seg.shape[:2], np.uint8)
+    for s in segments_info:
+        label = common_name(id2label.get(s["label_id"], id2label.get(str(s["label_id"]), "")))
+        if label in NOT_WATER and float(s.get("score", 1.0)) >= MIN_SCORE:
+            m[seg == s["id"]] = 1
+    k = max(3, round(WATER_MARGIN * max(m.shape)) * 2 + 1)
+    return cv2.dilate(m, np.ones((k, k), np.uint8)) > 0
+
+
+def refine_regions(bgr: np.ndarray, regions: list[dict], not_water: np.ndarray | None = None) -> list[dict]:
     """Water regions keep their liquid surface only (dropped when none is left;
-    tour_worker.vision.refine). Other regions pass through."""
+    tour_worker.vision.refine) - and nothing that is not water (not_water: bridges, boats, shore). Other
+    regions pass through."""
     from tour_worker.vision.refine import refine_water_surface
     out = []
     min_px = MIN_PART_AREA * bgr.shape[0] * bgr.shape[1]
     for r in regions:
         if r["class_name"] == "water":
-            surface, _ = refine_water_surface(bgr, r["mask"])
+            raw = r["mask"]
+            if not_water is not None and not_water.shape == raw.shape:
+                raw = np.where(not_water, 0, raw).astype(raw.dtype)
+            surface, _ = refine_water_surface(bgr, raw)
             if int((surface > 0).sum()) < min_px:
                 continue
             out.append(dict(r, mask=surface, bbox=_bbox(surface)))

@@ -10,7 +10,9 @@ from tour_worker.planner.perceptual import plan_motion_regions
 from tour_worker.planner.schemas import CameraParams, Keyframe
 
 CFG = PlannerConfig()
-FIRE_CFG = PlannerConfig(perceptual_effects={**CFG.perceptual_effects, "fire": "fire_flicker"})
+FIRE_CFG = PlannerConfig(perceptual_effects={**CFG.perceptual_effects, "fire": "fire_flicker"},
+                         perceptual_allowed_indoors=(*CFG.perceptual_allowed_indoors, "fire_flicker"),
+                         perceptual_allowed_outdoors=(*CFG.perceptual_allowed_outdoors, "fire_flicker"))
 W, H = 1536, 1024  # under detect's 1600 px limit: bboxes are photo pixels
 
 
@@ -44,9 +46,9 @@ def test_maps_classes_to_effects_with_anchor_and_amplitude():
         "L", "s01", cam(), [CURTAIN, PLANT, det(2, "sofa", [0, 0, 900, 900])], W, H, 1920, 1080, CFG
     )
     by = {r.label: r for r in regions}
-    assert set(by) == {"curtain", "potted_plant"}
+    assert set(by) == {"curtain"}                       # indoors only curtains move (plants never do)
     assert by["curtain"].effect == "fabric_sway" and by["curtain"].anchor == "top"
-    assert by["potted_plant"].effect == "foliage_sway" and by["potted_plant"].anchor == "bottom"
+    assert by["curtain"].setting == "interior"
     # strength is set on screen: 7 px at the widest view (here zoom 1.012 of a 1536 px photo)
     scale = 1920 / (1536 / 1.012)
     assert by["curtain"].amplitude_px * scale == pytest.approx(7.0, abs=0.01)
@@ -175,12 +177,14 @@ def test_screen_strength_is_capped_by_the_object_and_tiny_ones_are_dropped():
     assert plan_motion_regions("L", "s01", cam(), [thinner], W, H, 1920, 1080, CFG) == []
 
 
-def test_curtains_and_plants_get_opposite_sway_phases():
-    regs = plan_motion_regions("L", "s01", cam(), [CURTAIN, PLANT], W, H, 1920, 1080, CFG)
-    by = {r.label: r for r in regs}
-    diff = (by["potted_plant"].phase - by["curtain"].phase) % (2 * math.pi)
-    assert diff == pytest.approx(math.pi, abs=1e-4)
-    assert by["curtain"].freq_hz == by["potted_plant"].freq_hz      # stays opposite all shot
+def test_no_plant_moves_in_any_setting():
+    """Client review item 3: indoors only curtains (and what a window shows) move; a plant - or a metal
+    sculpture tagged as one - never does, indoors or out."""
+    for room in ("living_room", "patio"):
+        for cls in ("potted_plant", "plant"):
+            regs = plan_motion_regions("L", "s01", cam(), [det(1, cls, [1100, 500, 1350, 1000])],
+                                       W, H, 1920, 1080, CFG, room_type=room)
+            assert regs == []
 
 
 def test_lit_fires_are_held_still_by_default():
@@ -207,18 +211,11 @@ def test_fire_strength_follows_the_flames_own_height():
     assert a == pytest.approx(frac * 40, abs=0.05) and b == pytest.approx(frac * 150, abs=0.05)
 
 
-def test_ade20k_plants_sway_indoors_and_stay_still_outdoors():
-    plant = det(0, "plant", [1100, 500, 1350, 1000])
-    def plan(room):
-        return plan_motion_regions(
-            "L", "s01", cam(), [plant], W, H, 1920, 1080, CFG, room_type=room
-        )
-
-    inside, outside = plan("living_room"), plan("patio")
-    assert inside and inside[0].effect == "foliage_sway"
-    assert outside == []                                   # shrubs and hedges stay still
-    shrub = det(1, "plant_outdoor", [1100, 500, 1350, 1000])  # sky in the photo (worker)
-    assert plan_motion_regions("L", "s01", cam(), [shrub], W, H, 1920, 1080, CFG) == []
+def test_the_setting_is_recorded_on_each_region():
+    tree = det(0, "tree", [100, 100, 700, 600])
+    inside = plan_motion_regions("L", "s01", cam(), [tree], W, H, 1920, 1080, CFG, room_type="living_room")
+    outside = plan_motion_regions("L", "s01", cam(), [tree], W, H, 1920, 1080, CFG, room_type="patio")
+    assert [r.setting for r in inside] == ["interior"] and [r.setting for r in outside] == ["exterior"]
 
 
 def test_small_and_partly_framed_water_still_moves():

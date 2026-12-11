@@ -184,10 +184,12 @@ class MotionRegion(BaseModel):
     # sky_drift only: which of the sky's effects play (motion/sky.py); None = all of them. A sky
     # seen through a window gets no cloud shadows: they would fall on the room (2026-11-20)
     sky_effects: list[str] | None = None
+    # the shot's motion setting the region was allowed under: "interior" | "exterior" (the render report)
+    setting: str | None = None
 
     @model_serializer(mode="wrap")
     def _ser(self, handler):
-        return _omit_none(handler(self), ("sky_effects",))
+        return _omit_none(handler(self), ("sky_effects", "setting"))
 
 
 class TransitionParams(BaseModel):

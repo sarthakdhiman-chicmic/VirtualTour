@@ -69,6 +69,8 @@ def plan_motion_regions(
     room type) - a sky there is seen through a window and gets no cloud shadows."""
     if indoors is None:
         indoors = (room_type or "") not in cfg.perceptual_outdoor_rooms
+    outdoors = (room_type or "") in cfg.perceptual_outdoor_rooms or not indoors or open_air
+    setting = "exterior" if outdoors else "interior"
     windows = camera_windows(cam, src_w, src_h, out_w, out_h)
     # detect resizes photos whose long side exceeds perceptual_detect_max_side (aspect kept);
     # its bboxes and masks are in that resized space (measured 2026-10-14: 6240x4160 -> 1600x1067)
@@ -90,8 +92,8 @@ def plan_motion_regions(
         # shrubs and hedges outdoors stay still - judged by the photo (taken outside, or open air
         # under a porch ceiling: autoroom.is_open_air), not only its room type (client review item
         # 16: the Turkey Trot entry, outside the front door, swayed its topiary and planter)
-        outdoors = (room_type or "") in cfg.perceptual_outdoor_rooms or not indoors or open_air
-        if outdoors and effect in cfg.perceptual_still_outdoors:
+        # the shot's setting decides what may move: an allow-list of effects, not every detected region
+        if effect not in (cfg.perceptual_allowed_outdoors if outdoors else cfg.perceptual_allowed_indoors):
             continue
         if float(d.get("confidence") or 0) < cfg.perceptual_min_confidence:
             continue
@@ -161,6 +163,7 @@ def plan_motion_regions(
                 label=str(d.get("class_name")),
                 phase=None if phase is None else round(phase, 5),
                 sky_effects=["drift", "billow"] if (effect == "sky_drift" and indoors) else None,
+                setting=setting,
             )
         )
     return out
