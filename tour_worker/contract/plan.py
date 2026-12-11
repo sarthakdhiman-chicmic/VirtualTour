@@ -4,7 +4,7 @@ import json
 from tour_worker.render.camera_path import PROJECTIONS, CompoundPath, KeyframePath, validate_compound, frame_margin_out_px, validate_keyframes
 import math
 from typing import List, Optional, Any, Union
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # room labels (overlays, SOW 3.2.1a; user 2026-11-05): the room's name in a script font, drawn by
 # tour_worker/render/overlays.py. The fonts ship in tour_worker/render/fonts (SIL OFL).
@@ -164,14 +164,21 @@ class Punch(BaseModel):
     decay_s: float
     model_config = ConfigDict(extra='ignore')
 
-# cut (the default, on the beat) and fade (daylight <-> twilight). whip / push are no longer planned
-# (client review 2026-11-20, item 8); plans saved with them still validate and render them as cuts
-TRANSITIONS = ("cut", "fade", "whip", "push")
+# cut (the default, on the beat) and fade (daylight <-> twilight): the only transitions (client review
+# 2026-11-20, item 8). whip / push are gone; a plan saved with one is read as a cut.
+TRANSITIONS = ("cut", "fade")
+_REMOVED_TRANSITIONS = ("whip", "push")
 
 class Transition(BaseModel):
     type: str
     duration_s: float
     model_config = ConfigDict(extra='ignore')
+
+    @model_validator(mode="after")
+    def _removed_become_cuts(self):
+        if self.type in _REMOVED_TRANSITIONS:
+            self.type, self.duration_s = "cut", 0.0
+        return self
 
 MOTION_EFFECTS = ("fabric_sway", "foliage_sway", "water_ripple", "calm_water", "canopy_flutter", "fire_flicker",
                   "sky_drift")

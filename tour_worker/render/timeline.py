@@ -20,7 +20,7 @@ def compute_timeline(plan: Plan):
     D_k = [0] * len(plan.shots)
     for i, shot in enumerate(plan.shots):
         trans = shot.transition_in
-        if trans.type == "fade":                        # overlaps centred on the cut (whip / push in older plans: cuts)
+        if trans.type == "fade":                        # overlaps centred on the cut (only cut and fade exist)
             D_k[i] = round(trans.duration_s * fps)
         else:
             D_k[i] = 0

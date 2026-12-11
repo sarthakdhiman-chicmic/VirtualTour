@@ -47,7 +47,7 @@ def run_scene_label(request: dict, storage, workdir: str, settings: Settings | N
         with sw.stage("scene_fetch"):
             path = ensure_scene(sc.uri, sc.sha256, sc.format, storage,
                                 settings.scene_cache_dir if keep else os.path.join(workdir, "scene"),
-                                req.image_urls.get(sc.uri))
+                                req.image_urls.get(sc.uri), verify=settings.scene_verify_hash)
         with sw.stage("scene_load"):
             model = load_scene(path, sc.format, max_sh_degree=settings.splat_sh_degree)
         if not keep:

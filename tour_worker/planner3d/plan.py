@@ -43,6 +43,8 @@ FADE_S = 0.5
 CONNECTORS = {"hallway", "corridor", "landing", "staircase", "stairs", "stairway"}
 LOOK_BACK = {"balcony", "patio", "outdoor_patio", "terrace", "deck", "porch", "garden", "backyard", "rooftop"}
 MAX_WIDE = 3                  # wide shots a room at most (coverage: user 2026-11-16)
+WALKIN_SHOWS_S = 8.0         # a room's walk-ins playing this long show it without an extra angle (_own_scene_needed)
+TRIAL_START_SPAN = 0.25      # share of a trial flight's path its start direction is measured over (_leaves_flying)
 PLAN_BUDGET_S = 240.0         # s of planning before each shot settles for its best within LATE_CHECKS renders
 SYNC_REACH = 0.85            # with music: shots planned at this share of their lengths (the sync lengthens)
 DOOR_LEAD = 0.6               # m before a room's door a walk in through it always starts
@@ -111,7 +113,7 @@ def _door_hurry(shot, space) -> None:
     prof = [[0.0, 1.0]] + [[round(float(x), 4), round(float(m), 3)] for x, m in zip(xs, ms)] + [[1.0, 1.0]]
     grid = np.linspace(0.0, 1.0, 401)
     m_ = np.interp(grid, [p[0] for p in prof], [p[1] for p in prof])
-    share = float(np.trapezoid(1.0 / m_, grid)) if hasattr(np, "trapezoid") else float(np.trapz(1.0 / m_, grid))
+    share = float(np.trapezoid(1.0 / m_, grid))
     saved = float(cam.path_s) * (1.0 - share)
     cam.speed_profile = prof
     cam.path_s = round(float(cam.path_s) - saved, 3)
@@ -409,14 +411,19 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
             mv.why["paced_from_s"] = round(sel.final_duration, 2)
             sel.final_duration = round(float(mv.why["pace_s"]), 2)
 
-    def _own_scene_needed(ms, mv) -> bool:
+    def _own_scene_needed(ms, mv, cut: bool = False) -> bool:
         """Dropping mv would leave its room shown only by walking into it (user 2026-11-27: "the
-        bedroom needs another shot, it doesn't even get shown at all") - it stays."""
+        bedroom needs another shot, it doesn't even get shown at all") - it stays. For a cut that breaks
+        (cut=True) a walk-in that plays WALKIN_SHOWS_S or more shows the room by itself: the extra angle
+        may go (green house 2026-12-09: the dining's 9.4 s walk-in, its second angle cut backward into the
+        primary bedroom's walk-in - the bedroom was entered by a back-out instead)."""
         if mv is None:
             return False
         room = next((sel.room_key for sel, m in ms if m is mv), None)
-        rest = [m for sel, m in ms if sel.room_key == room and m is not mv]
-        return bool(rest) and all(m.kind in ("through", "bridge", "exit", "walk") for m in rest)
+        rest = [(sel, m) for sel, m in ms if sel.room_key == room and m is not mv]
+        if not rest or not all(m.kind in ("through", "bridge", "exit", "walk") for sel, m in rest):
+            return False
+        return not (cut and sum(float(sel.final_duration) for sel, m in rest) >= WALKIN_SHOWS_S)
 
     def _cover_room(room: str, i: int, prev):
         """Further wide shots of `room` while its walls are not covered (COVER_ENOUGH), at most
@@ -573,7 +580,7 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
         key = (selected[i].room_key, nxt.room_key)
         if key not in can_fly:                     # a dry run of the flight (geometry only, no renders)
             mv_ = _fly_on(selected[i].room_key, i, None, dry=True)
-            can_fly[key] = move_motion(mv_, end=False) if isinstance(mv_, Move) else bool(mv_)
+            can_fly[key] = move_motion(mv_, end=False, span=TRIAL_START_SPAN) if isinstance(mv_, Move) else bool(mv_)
         v = can_fly[key]
         if v is not None and v is not False:
             return v
@@ -1363,6 +1370,8 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
     # (a coverage shot) on either side loses that angle and the plan is finished again - the room
     # keeps the shots it has; a break with no extra angle in it stays named (cut_out_of_limits)
     repairs: list[str] = []
+    stays: set = set()           # (base ids of) extra angles whose drop mended no cut: they stay
+    undo = None                  # the tour before the last angle dropped for a cut
     for round_ in range(REPAIR_ROUNDS + 1):
         stitched = _stitch(moves)
         while one_take and extras and _played(stitched) > total_max + float(getattr(c3, "max_over_s", 0.0) or 0.0):
@@ -1375,6 +1384,16 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
             stitched = _stitch(moves)
         plan, plan_rows, cut_rows, cut_summary = _finish(stitched)
         bad = [c for c in cut_rows if c.get("judged") and c.get("breaks")]
+        if undo is not None and len(bad) >= undo["breaks"]:
+            # the drop mended no cut - the break moved on to the shot before it (green house 2026-12-09:
+            # the study's second angle went and the study's pan then cut into the bathroom's back-out
+            # at 152 deg): the angle comes back, and is not dropped again
+            moves, stays = undo["moves"], stays | {undo["drop"]}
+            del repairs[undo["at"]:]
+            stitched = _stitch(moves)
+            plan, plan_rows, cut_rows, cut_summary = _finish(stitched)
+            bad = [c for c in cut_rows if c.get("judged") and c.get("breaks")]
+        undo = None
         # ... and the tour as played (after the music sync) within the soft cap: the sync lengthens
         # shots past the room the cap left it (green house 2026-11-30: 93.6 s) - an extra angle goes,
         # the one showing the least new wall, and the plan is finished again
@@ -1398,13 +1417,15 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
             for sid in (c["from"], c["to"]):
                 n = at.get(sid)
                 if (n is not None and stitched[n][1].why.get("coverage_shot")
-                        and not _own_scene_needed(moves, next((m[1] for m in moves if id(m[1]) == stitched[n][1].why.get("base_id")), None))):
+                        and stitched[n][1].why.get("base_id") not in stays
+                        and not _own_scene_needed(moves, next((m[1] for m in moves if id(m[1]) == stitched[n][1].why.get("base_id")), None), cut=True)):
                     votes[n] = votes.get(n, 0) + 1
         if not votes:
             break
         n = max(votes, key=lambda k: (votes[k], -float(stitched[k][1].why.get("walls_new", 0.0) or 0.0)))
         repairs.append(f"coverage_dropped_breaks_cut:{stitched[n][0].room_key}:{'+'.join(sorted({b for c in bad if n in (at.get(c['from']), at.get(c['to'])) for b in c['breaks']}))}")
         drop = stitched[n][1].why.get("base_id")
+        undo = {"moves": moves, "at": len(repairs) - 1, "drop": drop, "breaks": len(bad)}
         moves = [m for m in moves if id(m[1]) != drop]
     if repairs:
         plan.warnings = sorted(set(plan.warnings) | set(repairs))

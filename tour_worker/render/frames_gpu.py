@@ -14,6 +14,7 @@ a level or two (tests/render/test_frames_gpu.py), and are deterministic for a gi
 """
 from __future__ import annotations
 
+import os
 import threading
 
 import numpy as np
@@ -21,6 +22,7 @@ import numpy as np
 from tour_worker.motion import region as R
 
 GPU_LOCK = threading.Lock()
+FEATHER_MIN = 1e-3         # a region's feather weight at or under this moves nothing (apply_regions)
 
 
 def photo_device(backend: str = "auto"):
@@ -71,13 +73,19 @@ class GpuSky:
     a reflected border, the cloud shadows - all on the device. Returns the photo with the sky in
     motion as a float32 (H, W, 3) tensor."""
 
-    def __init__(self, sky, device):
+    def __init__(self, sky, device, src=None):
         torch = _t()
         self.k, self.dev = sky, device
         t = lambda a: torch.as_tensor(np.ascontiguousarray(a), device=device).to(torch.float32)   # noqa: E731
-        self.src, self.plate = t(sky.src), t(sky.plate)
-        self.share = t(sky._share)                                     # (H, W, 1)
-        self.shadow_w, self.drift_w = t(sky.shadow_w), t(sky.drift_w)  # (H, W), (H, 1)
+        # held compact on the device (photo-sized: at 8K each float32 copy was 0.5 GB, and every shot of a tour is
+        # loaded at once - with the pod's AI models on the same GPU the render ran out of memory and slowed down
+        # throughout, 2026-12-08); made float32 per frame, one frame at a time. The photo and the plate are
+        # 8-bit already (exact); the 0..1 weights are kept in half precision (error under 1/4000)
+        self.src = src if src is not None else _compact(sky.src, device)
+        self.plate = _compact(sky.plate, device)
+        self.share = torch.as_tensor(np.ascontiguousarray(sky._share), device=device).to(torch.float16)   # (H, W, 1)
+        self.shadow_w = torch.as_tensor(np.ascontiguousarray(sky.shadow_w), device=device).to(torch.float16)
+        self.drift_w = t(sky.drift_w)                                  # (H, 1)
         self.gx = torch.as_tensor(sky.gx, dtype=torch.float64, device=device)
         self.gy = torch.as_tensor(sky.gy, dtype=torch.float64, device=device)
         rows = np.clip(sky.gy.astype(np.int64), 0, sky.h - 1)
@@ -95,7 +103,7 @@ class GpuSky:
         torch = _t()
         from tour_worker.motion import sky as S
         k = self.k
-        out = self.src.clone()
+        out = self.src.to(torch.float32)                               # (a new tensor: the photo stays as it is)
         if "shadows" in k.effects:
             s = S.SHADOW_SCALE * k.w
             sweep = k.wind * S.SHADOW_SPEED * k.speed * k.w * t * self.shadow_rows / s
@@ -116,8 +124,10 @@ class GpuSky:
                 dy += 0.6 * amp * self._up(k.nb(self.gx / f, self.gy / f, t * k.billow_hz + 17.0))
             xs = torch.arange(k.w, dtype=torch.float32, device=self.dev)[None, :]
             ys = torch.arange(k.h, dtype=torch.float32, device=self.dev)[:, None]
-            sky = _sample(self.plate, _reflect(xs - dx, k.w), _reflect(ys - dy, k.h), "border")
-            out += self.share * (sky - self.plate)
+            plate = self.plate.to(torch.float32)
+            sky = _sample(plate, _reflect(xs - dx, k.w), _reflect(ys - dy, k.h), "border")
+            out += self.share * (sky - plate)
+            del plate, sky
         return (out + 0.5).floor_().clamp_(0, 255)
 
 
@@ -127,14 +137,23 @@ class GpuShot:
     def __init__(self, sw, device):
         torch = _t()
         self.sw, self.dev = sw, device
-        self.src = torch.as_tensor(sw.src, device=device).to(torch.float32)
+        self.src = _compact(sw.src, device)                  # 8-bit on the device; float32 per frame (frame_t)
         ys = torch.arange(sw.oh, dtype=torch.float64, device=device)
         xs = torch.arange(sw.ow, dtype=torch.float64, device=device)
         self.xs, self.ys = xs, ys
-        self.feathers = {id(r): torch.as_tensor(np.ascontiguousarray(r.feather), device=device).to(torch.float32)
-                         for r in sw.regions}
+        # each region's feather is photo-sized but zero outside the region: only the part around it goes to the
+        # device (one or two 8K float32 masks a shot were ~0.4 GB), sampled at the same points shifted by its corner
+        self.feathers = {id(r): _crop_nonzero(r.feather, device, FEATHER_MIN) for r in sw.regions}
         self.k = R.grid_scale((sw.oh, sw.ow))
-        self.sky = GpuSky(sw.sky, device) if getattr(sw, "sky", None) is not None else None
+        sky = getattr(sw, "sky", None)
+        self.sky = (GpuSky(sky, device, self.src if sky.src is sw.src else None)   # (the same photo: one copy)
+                    if sky is not None else None)
+        # depth parallax (per pixel, parallax/depthwarp_gpu.py): the shot's surface is sampled through its maps
+        par = getattr(sw, "par", None)
+        self.pw = None
+        if par is not None and hasattr(par, "inv") and not hasattr(par, "homographies"):
+            from tour_worker.parallax.depthwarp_gpu import GpuDepthWarp
+            self.pw = GpuDepthWarp(par, device)
 
     # ---- maps -------------------------------------------------------------------------------
     def maps(self, m: np.ndarray, r0=0, r1=None, c0=0, c1=None):
@@ -243,8 +262,9 @@ class GpuShot:
                 Rs = (slice(box[0], box[1]), slice(box[2], box[3]))
             tick("coarse_fields")
             u, v = mx[Rs], my[Rs]
-            w = _sample(self.feathers[id(r)], u, v, "zeros")
-            ww = torch.where(w > 1e-3, w, torch.zeros_like(w)).to(torch.float64)
+            fe, fx0, fy0 = self.feathers[id(r)]
+            w = _sample(fe, u - fx0, v - fy0, "zeros")
+            ww = torch.where(w > FEATHER_MIN, w, torch.zeros_like(w)).to(torch.float64)
             if not bool((ww > 0).any()):
                 continue
             u64, v64 = u.to(torch.float64), v.to(torch.float64)
@@ -278,12 +298,17 @@ class GpuShot:
             t2 = time.perf_counter()
             clk = _Clock(self.dev, stats)
             # the sky on the device too (GpuSky): the CPU is left to the encoders
-            src = self.sky.frame(f / sw.fps) if self.sky is not None else self.src
+            src = self.sky.frame(f / sw.fps) if self.sky is not None else self.src.to(torch.float32)
             if self.sky is not None:
                 clk("sky")
 
-            def draw(m):
-                mx, my = self.maps(m)
+            def draw(m, fr=None, blur=False):
+                par = self.pw.maps(m, f if fr is None else fr, sw.ow, sw.oh, blur, clk) if self.pw is not None else None
+                if par is None:
+                    mx, my = self.maps(m)
+                    alpha = bgx = bgy = None
+                else:                       # the surface slid by the photo's depth (and what it uncovered)
+                    mx, my, alpha, bgx, bgy = par
                 img = _sample(src, mx, my, "border")                        # (oh, ow, 3)
                 clk("base")
                 win = sw.window(m) if sw.regions else None
@@ -297,6 +322,9 @@ class GpuShot:
                         patch = patch * gain[..., None]
                     img[r0:r1, c0:c1] = patch
                     clk("patch")
+                if alpha is not None:
+                    img = self.pw.blend(img, alpha, bgx, bgy)
+                    clk("parallax")
                 return img
 
             # motion blur (client review item 7), as on the CPU path (ShotWarp._blurred): the mean
@@ -306,7 +334,7 @@ class GpuShot:
                 from tour_worker.render.frames import blur_offsets
                 img = None
                 for o in blur_offsets(n, sw.blur.shutter):
-                    one = draw(sw._homography_of(sw.state_at(f + o)))
+                    one = draw(sw._homography_of(sw.state_at(f + o)), fr=f + o, blur=True)
                     img = one if img is None else img + one
                 img = img / n
             else:
@@ -320,11 +348,43 @@ class GpuShot:
 
 
 _STATS_LOCK = threading.Lock()
+# per-step times of a frame (draw_base, draw_sky, ...): each reading waits for the device, ~10 waits a frame that
+# leave the GPU idle while the next step is queued - only when TOUR_DRAW_PROFILE=1 (the frame's total, gpu_draw_s,
+# is always recorded; without the waits it is the time the frame held the GPU lock, not the device's time)
+DRAW_PROFILE = os.environ.get("TOUR_DRAW_PROFILE", "").strip().lower() in ("1", "true", "yes")
+_PROFILE_JOB = threading.Event()     # set for one render whose request asks for draw_profile (render/direct.py)
+
+
+def _compact(a: np.ndarray, device):
+    """A photo-sized array on the device as compactly as it is exact: 8-bit stays 8-bit, else float32."""
+    torch = _t()
+    t = torch.as_tensor(np.ascontiguousarray(a), device=device)
+    return t if t.dtype == torch.uint8 else t.to(torch.float32)
+
+
+def _crop_nonzero(a: np.ndarray, device, above: float = 0.0, margin: int = 2):
+    """(tensor, x0, y0): the part of a 2-D float mask around its pixels over `above` (plus `margin` px of the mask
+    around them), float32 on the device. Sampled bilinearly with a zero border, it reads what the whole mask would
+    wherever that is over `above` (further out the whole mask is at most `above`, the crop 0)."""
+    torch = _t()
+    big = a > above
+    rows, cols = np.flatnonzero(big.any(axis=1)), np.flatnonzero(big.any(axis=0))
+    del big
+    if len(rows) == 0:                                   # nothing: a 2 x 2 of zeros far away samples 0 everywhere
+        return torch.zeros((2, 2), dtype=torch.float32, device=device), -1e9, -1e9
+    h, w = a.shape[:2]
+    y0, y1 = max(0, int(rows[0]) - margin), min(h, int(rows[-1]) + 1 + margin)
+    x0, x1 = max(0, int(cols[0]) - margin), min(w, int(cols[-1]) + 1 + margin)
+    if y1 - y0 < 2 or x1 - x0 < 2:                       # (one row or column would map every point to it)
+        y0, y1 = (y0, y1) if y1 - y0 >= 2 else (max(0, y1 - 2), max(0, y1 - 2) + 2)
+        x0, x1 = (x0, x1) if x1 - x0 >= 2 else (max(0, x1 - 2), max(0, x1 - 2) + 2)
+    t = torch.as_tensor(np.ascontiguousarray(a[y0:y1, x0:x1]), device=device).to(torch.float32)
+    return t, float(x0), float(y0)
 
 
 class _Clock:
     """Per-step time inside a frame's GPU section: waits for the device before each reading (calls
-    are asynchronous - otherwise a step's time lands on whichever step syncs next)."""
+    are asynchronous - otherwise a step's time lands on whichever step syncs next). Off unless DRAW_PROFILE."""
 
     def __init__(self, dev, stats):
         import time
@@ -332,7 +392,7 @@ class _Clock:
         self.t = time.perf_counter()
 
     def __call__(self, name: str) -> None:
-        if self.stats is None:
+        if self.stats is None or not (DRAW_PROFILE or _PROFILE_JOB.is_set()):
             return
         torch = _t()
         if self.dev.type == "cuda":

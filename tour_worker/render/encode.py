@@ -245,7 +245,8 @@ def deliver(master_path: str, out_path: str, fps: int, profile: VideoProfile | N
             k, (a, b) = k_ab
             part = os.path.join(td, f"part_{k:04d}.mp4")
             _run(["ffmpeg", "-y", "-loglevel", "error", "-i", master_path, "-map", "0:v:0",
-                  "-vf", f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS",
+                  "-vf", f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS,"
+                  "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
                   "-c:v", "libx264", "-preset", PRESET, "-crf", str(CRF),
                   "-maxrate", profile.maxrate, "-bufsize", profile.bufsize,
                   "-profile:v", "high", "-level:v", profile.level,

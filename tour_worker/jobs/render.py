@@ -43,7 +43,7 @@ def scene_renderer(plan, storage, settings, image_urls: dict, sw, workdir: str):
     with sw.stage("scene_fetch"):
         path = ensure_scene(sc.uri, sc.sha256, sc.format, storage,
                             settings.scene_cache_dir if keep else os.path.join(workdir, "scene"),
-                            image_urls.get(sc.uri))
+                            image_urls.get(sc.uri), verify=settings.scene_verify_hash)
     try:
         with sw.stage("scene_load"):
             model = load_scene(path, sc.format, max_sh_degree=settings.splat_sh_degree)
@@ -98,7 +98,7 @@ def scene_motion(plan, renderer, storage, image_urls: dict, sw, workdir: str, wa
 
 def run_tour(request: dict, storage, workdir: str, settings: Settings | None = None, progress=None) -> dict:
     """Run one tour_render request in workdir (an empty folder the caller removes). progress(done,
-    total): render progress, as chunks finish (the RunPod handler reports it)."""
+    total): render progress in frames, as they are drawn (the RunPod handler reports it)."""
     start_time = time.time()
     settings = settings or get_settings()
     sw = Stopwatch()
@@ -163,7 +163,7 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
         ss = request.get("splat_supersample") or settings.splat_supersample
         three_d = {"splat": splat, "splat_supersample": float(ss)} if splat is not None else {}
         def chunks_done(done: int, total: int) -> None:       # the log's bar, and the caller's callback
-            report.progress(done, total, "chunks")
+            report.progress(done, total, "frames")
             if progress:
                 progress(done, total)
         from tour_worker.render.frames_gpu import photo_device
@@ -174,12 +174,7 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             # parked (user 2026-11-26): no depth / segmentation prep, the photos drawn flat
             warnings.append("enhancement_dropped:tour:parallax:parked")
             plan.output.parallax = None
-        if getattr(plan.output, "parallax", None) is not None and dev is not None:
-            # the GPU photo path draws no parallax yet (render/direct.py would drop it): a tour that
-            # asks for it is drawn on the CPU path, which has it (user 2026-11-30, option B)
-            dev = None
-            sw.info["photo_draw_reason"] = "parallax"
-        if getattr(plan.output, "parallax", None) is not None and dev is None:
+        if getattr(plan.output, "parallax", None) is not None:
             # depth parallax (client review item 10): depth + segmentation per photo (GPU when there),
             # the photo's planes saved beside it for the render processes; a photo that fails renders flat
             from tour_worker.parallax.prepare import photo_names, prepare
@@ -189,6 +184,8 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
         from tour_worker.render.encode import PRESET
         sw.info["x264_preset"] = request.get("x264_preset") or PRESET            # (item 22: timed per preset)
         preset = {"x264_preset": request["x264_preset"]} if request.get("x264_preset") else {}
+        if request.get("draw_profile"):          # per-step GPU draw times in the timings (photo_draw_parts; slower)
+            preset["draw_profile"] = True
         out_path = render_direct(plan, workdir, warnings=warnings, music_path=music_path, voice_path=voice_path,
                                  workers=settings.render_workers, timings=sw, progress=chunks_done,
                                  photo_device=dev, **three_d, **preset)

@@ -225,7 +225,8 @@ def apply_speed_band(shots, pacing: str | None, out_w: int, out_h: int, fps: flo
 # than PLAN_RATIO x its neighbour across a cut, has the START of its flight trimmed (the curve split
 # exactly, de Casteljau) - its end framing kept, the same path_s, so it covers less ground.
 
-def _scene_ends(cam, cut_s: float, fps: float, up) -> tuple[float, float]:
+def _scene_motions(cam, cut_s: float, fps: float, up):
+    """(entry, exit) on-screen motion of a 3D shot cut at cut_s (render/continuity.py's Motion)."""
     from tour_worker.render.continuity import _scene_motion
     from tour_worker.scene.camera import BezierCameraPath
     path = BezierCameraPath([s.model_dump() for s in cam.segments], cam.hfov_deg,
@@ -233,9 +234,33 @@ def _scene_ends(cam, cut_s: float, fps: float, up) -> tuple[float, float]:
                             speed_profile=getattr(cam, "speed_profile", None))
     n = max(2, int(round(cut_s * fps)))
     m = max(1, min(int(round(MEASURE_S * fps)), (n - 1) // 2))
-    a = _scene_motion(path, n, 0, m, fps, up, cam.path_s).speed
-    b = _scene_motion(path, n, n - 1 - m, n - 1, fps, up, cam.path_s).speed
-    return a, b
+    return (_scene_motion(path, n, 0, m, fps, up, cam.path_s),
+            _scene_motion(path, n, n - 1 - m, n - 1, fps, up, cam.path_s))
+
+
+def _scene_ends(cam, cut_s: float, fps: float, up) -> tuple[float, float]:
+    a, b = _scene_motions(cam, cut_s, fps, up)
+    return a.speed, b.speed
+
+
+def _direction_kept(out_m, in_m) -> bool:
+    """A cut's direction within the limits (render/continuity.py): no lateral turn past MAX_TURN_DEG,
+    no forward into backward."""
+    from tour_worker.render.continuity import MAX_TURN_DEG, _axial_reversal, _turn_deg
+    turn = _turn_deg(out_m, in_m)
+    return not _axial_reversal(out_m, in_m) and (turn is None or turn <= MAX_TURN_DEG)
+
+
+def _cut_sides(shots, i: int, cam, idx: set, fps: float, up) -> dict[str, bool]:
+    """Shot i's cuts with `cam` in its place: {"in" / "out": direction kept} for each neighbour on
+    the band (a 3D move cut to it)."""
+    own_in, own_out = _scene_motions(cam, shots[i].duration_s, fps, up)
+    out: dict[str, bool] = {}
+    if i - 1 in idx:
+        out["in"] = _direction_kept(_scene_motions(shots[i - 1].camera, shots[i - 1].duration_s, fps, up)[1], own_in)
+    if i + 1 in idx:
+        out["out"] = _direction_kept(own_out, _scene_motions(shots[i + 1].camera, shots[i + 1].duration_s, fps, up)[0])
+    return out
 
 
 def _split(p, u: float):
@@ -279,7 +304,8 @@ def apply_speed_band_3d(shots, pacing: str | None, fps: float = 30.0, up=None, k
     """Slow the 3D shots into the band and match them within PLAN_RATIO across every cut (only ever
     slower - module note above). shots: in tour order, duration_s where each is cut, path_s set.
     A move is slowed by playing a share of its path (its start dropped first) in the same time - at
-    least MIN_KEEP of it a pass. keep_from: {shot index: (path share, least share)} a through flight
+    least MIN_KEEP of it a pass - never so much that a cut within its direction limits turns out of
+    them (the planner matched it: _keeping_cuts). keep_from: {shot index: (path share, least share)} a through flight
     keeps from (DOOR_LEAD before its room's door) to its end, at least - the walk in and the turn
     onto the room always play (user 2026-11-27, green house: the walk
     through the study door was trimmed away and the shot stood at the door frame)."""
@@ -292,6 +318,7 @@ def apply_speed_band_3d(shots, pacing: str | None, fps: float = 30.0, up=None, k
         return []
     cam0 = {i: shots[i].camera for i in idx}
     kept = dict.fromkeys(idx, 1.0)
+    on_band = set(idx)
     for _ in range(PASSES):
         ends = {i: _scene_ends(shots[i].camera, shots[i].duration_s, fps, up) for i in idx}
         k = {}
@@ -319,13 +346,62 @@ def apply_speed_band_3d(shots, pacing: str | None, fps: float = 30.0, up=None, k
             a0, least = keep_from.get(i, (1.0, 0.0))
             share = max(kept[i] * max(MIN_KEEP, k[i]), least)
             if share < kept[i] - 1e-3:
+                share, cam = _keeping_cuts(shots, i, cam0[i], a0, share, kept[i], on_band, fps, up)
+                if cam is None:
+                    continue
                 kept[i] = share
-                a = min(1.0 - share, a0)
-                shots[i].camera = trim_window(cam0[i], a, a + share)
+                shots[i].camera = cam
                 moved = True
         if not moved:
             break
     return []
+
+
+def _window(cam0, a0: float, share: float, where: str = "start"):
+    """cam0 playing `share` of its path: its start dropped (where="start", never past a0), its end
+    ("end") or both halves ("both")."""
+    a = {"start": min(1.0 - share, a0), "end": 0.0, "both": 0.5 * (1.0 - share)}[where]
+    return trim_window(cam0, a, a + share)
+
+
+def _keeping_cuts(shots, i: int, cam0, a0: float, share: float, kept: float, idx: set, fps: float, up):
+    """(share, camera) shot i is trimmed to: `share` of its path with its start dropped - or, when
+    that would turn a cut the planner matched out of its direction limits (green house 2026-12-09:
+    the dining room's second angle, matched forward on from the walk-in, lost its first metre here
+    and entered backward - a forward-back cut), the most trim between `share` and `kept` (what it
+    plays now) that keeps every such cut, from its start, from both ends or from its end (its end
+    framing kept when that keeps the cut; a move pinned to its end - keep_from, a0 < 1 - only from
+    its start). (kept, None): no trim keeps the cut; the shot stays as it is."""
+    now = _cut_sides(shots, i, shots[i].camera, idx, fps, up)
+    guard = [side for side, ok in now.items() if ok]
+
+    def keeps(c) -> bool:
+        sides = _cut_sides(shots, i, c, idx, fps, up)
+        return all(sides[s] for s in guard)
+    cam = _window(cam0, a0, share)
+    if not guard or keeps(cam):
+        return share, cam
+    best = None
+    for where in ("start", "both", "end") if a0 >= 1.0 - 1e-6 else ("start",):
+        c = _window(cam0, a0, share, where)
+        if keeps(c):
+            return share, c
+        lo, hi = share, kept
+        for _ in range(CUT_KEEP_STEPS):
+            mid = 0.5 * (lo + hi)
+            c = _window(cam0, a0, mid, where)
+            if keeps(c):
+                hi = mid
+                if best is None or mid < best[0] - 1e-6:
+                    best = (mid, c)
+            else:
+                lo = mid
+    if best is None or best[0] >= kept - 1e-3:
+        return kept, None
+    return best
+
+
+CUT_KEEP_STEPS = 6         # bisection steps for the least trim that keeps a cut's direction (1.6 % of the span)
 
 
 MIN_KEEP = 0.5             # a 3D move keeps at least half its flight a pass (a walk-in trimmed to a fifth only turns)

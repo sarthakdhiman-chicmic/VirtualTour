@@ -111,6 +111,29 @@ pod's 14 CPUs (the A100 has no hardware encoder).
 - Renderer design doc, social exports (vertical framing parked).
 - Segmentation trained on our own data (item 19): needs labelled data (ADR 0001).
 
+## 2026-12-11 — synced with the tour code of the merged articulait-ai repo
+
+Branch `feat/sync-articulait-ai` (from `feat/splat-tours`): the tour code done in the merged repo
+(`articulait_ai/articulait-ai`, `services/tour_service`) since it was merged on 2026-12-04, plus what the merge
+itself added, brought back here, so work continues in this repo and is merged into articulait-ai later. Names map
+`services.tour_service.X` -> `tour_worker.X`, `core.contracts.tour_*` -> `tour_worker.contract.*`,
+`pipelines.tour_*` -> `tour_worker.jobs.*`. Checked: the 3D planner on the green house gives the same plan as the
+merged repo (10 shots, 9 of 9 cuts within limits, the primary bedroom entered by a walk-in).
+
+- Depth parallax on the GPU photo path (`parallax/depthwarp_gpu.py`, `render/frames_gpu.py`, `render/direct.py`): a
+  photo tour with parallax is drawn on CUDA; `PHOTO_BACKEND` now defaults to `gpu`. `draw_profile` (request flag)
+  puts per-step GPU draw times in the timings. Parallax strength: `options.parallax_cap_px` (4-48 px, default 48).
+- 3D planner: walk-ins blocked at their start are tried from a step further in; a walk-in that starts against the
+  previous shot's exit loses score; cuts are also checked where the beat sync may cut early; a room whose walk-ins
+  play 8 s or more may lose its extra angle to mend a cut (`planner3d/moves.py`, `plan.py`). Speed matching no
+  longer breaks a matched cut (`planner/speed_band.py`).
+- Cut continuity report and timeline: `render/continuity.py`, `render/timeline.py`.
+- From the merge: ffmpeg colour tags on the frames (`setparams`), `SCENE_VERIFY_HASH` (scene hash only when asked),
+  `project_id` in jobs, a running job's stage and count in its status (`progress.snapshot`, `service/jobs.py`).
+- Not brought over (the merged pod's own): the GPU queue, Qwen parking, and the pod's `tour.py` routes.
+- Open: the GPU photo draw is the render-time bottleneck (17-21 min for a photo tour on the A100; profile in the
+  client reply, item 22).
+
 ## 2026-11-26 — client review of 2026-11-20, item by item
 
 | # | Item | State | Where / check |

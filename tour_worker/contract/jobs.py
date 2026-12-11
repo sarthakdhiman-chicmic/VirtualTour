@@ -15,6 +15,7 @@ class _Request(BaseModel):
     model_config = ConfigDict(extra="ignore")
     job_type: str
     job_id: Optional[str] = None
+    project_id: Optional[str] = None     # the project the job is for (a tour has many photos, so no asset id)
 
 
 class TourRenderRequest(_Request):
@@ -30,6 +31,9 @@ class TourRenderRequest(_Request):
     # tuning only: the x264 preset of the master / MLS chunks instead of render/encode.PRESET - to
     # time presets without a restart (client review item 22)
     x264_preset: Optional[Literal["slow", "medium", "fast", "faster", "veryfast"]] = None
+    # tuning only: per-step GPU draw times of this render in its timings (photo_draw_parts) - waits on the GPU
+    # at each step, so the render is slower; to find where a render's time goes without a restart
+    draw_profile: bool = False
 
 
 class SegmentImage(BaseModel):
@@ -96,6 +100,11 @@ class PlanOptions(BaseModel):
     pacing: Optional[Literal["slow", "normal", "fast"]] = None   # 3-8 s shots (planner/config.py PACING); None: the preset's
     room_labels: Optional[RoomLabelsOption] = None   # room-name captions (absent: none)
     mls_copy: bool = False                    # also render the MLS copy (no captions)
+    parallax: bool = True                     # depth parallax on photo shots (False: flat camera moves); 3D tours ignore it
+    # how strong it plays: the near-far disparity over a shot, in px at a 1920-wide copy of the photo (4-48; the
+    # planner's default is 48, 2.5 % of the width; 16 was under 1 % - too little to see, user 2026-12-09;
+    # the balcony rail smears at 40-48 px, clean to 32 - parallax report 2026-12-09); None: the planner's default
+    parallax_cap_px: Optional[float] = Field(None, ge=4.0, le=48.0)
     branding: Optional[dict[str, Any]] = None  # tour_worker.contract.plan.Branding: title / end card / logo
     voiceover: Optional[dict[str, Any]] = None # tour_worker.contract.plan.Voiceover: {uri, balance}
 

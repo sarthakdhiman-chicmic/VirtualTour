@@ -110,51 +110,95 @@ def _init(plan, images: str, splat=None, supersample: float = 1.5, photo_device=
     timeline = compute_timeline(plan)
     # splat: the scene's renderer for plan 1.6 3D shots (render/splat_shot.py), drawn in this process;
     # photo_device: photo shots drawn on that torch device (render/frames_gpu.py), in this process too
-    _STATE.update(plan=plan, images=images, timeline=timeline, shots={}, splat=splat,
+    _STATE.update(plan=plan, images=images, timeline=timeline, shots={}, drawn={}, building={}, splat=splat,
                   supersample=supersample, splat_stats={}, photo_device=photo_device,
-                  x264_preset=x264_preset or PRESET)
+                  x264_preset=x264_preset or PRESET, abort=threading.Event(), frames_done=0)
     overlays = Overlays(plan, timeline, images)
     _STATE["overlays"] = overlays if overlays.active else None
+    if photo_device is not None:
+        # device copies of masks a region effect samples (motion/masks.py) are kept by the module across shots and
+        # renders: none from an earlier render
+        from tour_worker.motion import masks
+        masks._IMG_CACHE.clear()
 
 
 _SHOTS_LOCK = threading.Lock()
 
 
+class RenderAborted(Exception):
+    """Another chunk failed: this one stops drawing (its error is the render's)."""
+
+
 def _shot(i: int):
     """Shot i's frame source: a ShotWarp (photo) or a SplatShot (plan 1.6 3D), same interface.
-    Thread-safe: 3D chunks are encoded by parallel threads that share this cache."""
+    Thread-safe: 3D chunks and GPU photo chunks are encoded by parallel threads that share this cache."""
     cache = _STATE["shots"]
+    plan = _STATE["plan"]
+    cam_type = plan.shots[i].camera.type
+    dev = _STATE.get("photo_device")
+    if cam_type in ("bezier_path", "video_clip") or dev is None:
+        with _SHOTS_LOCK:                  # 3D / clips (they share the one scene renderer), and the CPU path's one
+            got = cache.get(i)             # thread: made under the cache lock, as before
+            if got is None:
+                got = cache[i] = _make_shot(i, cache)
+            return got
+    # a GPU photo shot is made under its own lock: the cache lock is taken by every drawn frame (_drawn), so
+    # making a shot under it (reading the 8K photo, the sky, the depth: seconds) stopped all drawing meanwhile
     with _SHOTS_LOCK:
         got = cache.get(i)
         if got is not None:
             return got
-        plan = _STATE["plan"]
-        # photo shots run in order in their process: keep the last two (a ShotWarp holds a prewarped
-        # photo); SplatShots, and photo shots on the GPU, are visited out of order by parallel
-        # threads: keep them all
-        dev = _STATE.get("photo_device")
-        _keep_types = ("bezier_path", "video_clip")
+        lock = _STATE["building"].setdefault(i, threading.Lock())
+    with lock:
+        with _SHOTS_LOCK:
+            got = cache.get(i)
+        if got is None:
+            got = _make_shot(i, None)
+            with _SHOTS_LOCK:
+                cache[i] = got
+        return got
+
+
+def _make_shot(i: int, cache: dict | None):
+    plan = _STATE["plan"]
+    # photo shots run in order in their process: keep the last two (a ShotWarp holds a prewarped
+    # photo); SplatShots, and photo shots on the GPU, are visited out of order by parallel
+    # threads: keep them all (GPU photo shots are freed by _drawn after their last frame)
+    dev = _STATE.get("photo_device")
+    _keep_types = ("bezier_path", "video_clip")
+    if cache is not None:
         for k in [k for k in cache if k < i - 1 and plan.shots[k].camera.type not in _keep_types and dev is None]:
             del cache[k]
-        n = _STATE["timeline"][i]["render_frames"]
-        cam_type = plan.shots[i].camera.type
-        if cam_type == "bezier_path":
-            from tour_worker.render.splat_shot import SplatShot
-            got = SplatShot(plan, plan.shots[i], n, _STATE["splat"], _STATE["supersample"], _STATE["splat_stats"],
-                            start_frame=_STATE["timeline"][i]["render_from"])
-        elif cam_type == "video_clip":
-            from tour_worker.render.clip import ClipShot
-            cam = plan.shots[i].camera
-            path = clip_dest(_STATE["images"], cam.clip_uri)
-            got = ClipShot(path, cam.in_s or 0.0, n, plan.output.width, plan.output.height, plan.output.fps,
-                           zoom_end=cam.zoom_end or 1.0)
-        else:
-            got = ShotWarp(plan, plan.shots[i], n, _STATE["images"])
-            if dev is not None:
-                from tour_worker.render.frames_gpu import GpuShot
-                got = GpuShot(got, dev)
-        cache[i] = got
-        return got
+    n = _STATE["timeline"][i]["render_frames"]
+    cam_type = plan.shots[i].camera.type
+    if cam_type == "bezier_path":
+        from tour_worker.render.splat_shot import SplatShot
+        return SplatShot(plan, plan.shots[i], n, _STATE["splat"], _STATE["supersample"], _STATE["splat_stats"],
+                         start_frame=_STATE["timeline"][i]["render_from"])
+    if cam_type == "video_clip":
+        from tour_worker.render.clip import ClipShot
+        cam = plan.shots[i].camera
+        path = clip_dest(_STATE["images"], cam.clip_uri)
+        return ClipShot(path, cam.in_s or 0.0, n, plan.output.width, plan.output.height, plan.output.fps,
+                        zoom_end=cam.zoom_end or 1.0)
+    got = ShotWarp(plan, plan.shots[i], n, _STATE["images"])
+    if dev is not None:
+        from tour_worker.render.frames_gpu import GpuShot
+        got = GpuShot(got, dev)
+    return got
+
+
+def _drawn(i: int, frames: int) -> None:
+    """One more frame of GPU photo shot i is drawn; the last one frees the shot. Every shot's photo, sky and
+    depth live on the device, and the shots are drawn by parallel chunks out of order, so without this all of
+    them stay until the render ends (8K photos held as float32: ~22 GB, which ran a pod with the AI models
+    loaded out of GPU memory, 2026-12-08; frames_gpu now holds them compact too). A shot needed again (a chunk
+    drawn twice) is simply made again."""
+    with _SHOTS_LOCK:
+        n = _STATE["drawn"][i] = _STATE["drawn"].get(i, 0) + 1
+        if n >= frames:
+            _STATE["drawn"].pop(i, None)
+            _STATE["shots"].pop(i, None)
 
 
 def draw_frame(g: int) -> np.ndarray:
@@ -190,6 +234,7 @@ def draw_frame_t(g: int):
         if not 0 <= f < t["render_frames"]:
             continue
         img = _shot(i).frame_t(f, stats)
+        _drawn(i, t["render_frames"])
         a = fade_opacity(f, t["fade_frames"])
         if a >= 1.0 or canvas is None and a >= 1.0:
             canvas = img
@@ -206,6 +251,15 @@ def _gpu_photo() -> bool:
     return _STATE.get("photo_device") is not None and _STATE.get("splat") is None
 
 
+def _close_inputs(procs) -> None:
+    """Close every encoder's input (a broken one does not keep the others open)."""
+    for p in procs:
+        try:
+            p.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+
 def _encode_chunk(task) -> str:
     k, a, b, out_dir = task
     plan = _STATE["plan"]
@@ -214,7 +268,10 @@ def _encode_chunk(task) -> str:
     part = os.path.join(out_dir, f"part_{k:04d}.mp4")
     # BT.709 for HD and 4K, conversion and tags (client review 2026-11-05: the demo was tagged BT.601)
     to_yuv = ("scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,"
-              "format=yuv420p")
+              "format=yuv420p,"
+              # ffmpeg 7+ lets the frames' own colour properties win over the -color_* output tags (the
+              # primaries / transfer came out unspecified): state them on the frames too
+              "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv")
     colour = [*COLOUR_TAGS, "-r", str(fps), "-an"]
     x264 = ["-c:v", "libx264", "-preset", _STATE.get("x264_preset") or PRESET, "-crf", str(CRF), "-maxrate", vp.maxrate, "-bufsize", vp.bufsize,
             "-profile:v", "high", "-level:v", vp.level, "-g", str(GOP_S * fps), "-keyint_min", str(fps),
@@ -228,14 +285,22 @@ def _encode_chunk(task) -> str:
                 "-map", "[v265]", *hevc_args(vp, fps, VBV_INIT_CHUNK), *colour, _hevc_part(part)]
     else:
         cmd += ["-vf", to_yuv, *x264, *colour, part]
-    procs = [subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)]
+    # each encoder's messages go to a file: a pipe nobody reads while the frames are written fills up and stops
+    # the encoder, and with it the chunk
+    logs = [open(part + ".log", "w+b")]
+    procs = [subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=logs[0])]
     if wants_mls(plan):      # the MLS copy: its own x264, fed the frames before the room labels
+        logs.append(open(_mls_part(part) + ".log", "w+b"))
         procs.append(subprocess.Popen(raw_in + ["-vf", to_yuv, *x264, *colour, _mls_part(part)],
-                                      stdin=subprocess.PIPE, stderr=subprocess.PIPE))
+                                      stdin=subprocess.PIPE, stderr=logs[1]))
     overlays = _STATE.get("overlays")
     gpu = _gpu_photo()
+    abort = _STATE.get("abort")
+    done = True
     try:
         for g in range(a, b):
+            if abort is not None and abort.is_set():
+                raise RenderAborted()
             if gpu:                  # drawn, composed and overlaid on the device; only finished frames come back
                 import time
                 from tour_worker.render.frames_gpu import _add
@@ -244,27 +309,53 @@ def _encode_chunk(task) -> str:
                 outs = ([ft] if overlays is None else
                         [overlays.apply(ft, g)] + ([overlays.apply(ft, g, captions=False)] if len(procs) > 1 else []))
                 outs = [o.cpu().numpy() for o in outs]
+                del ft
                 t1 = time.perf_counter()
                 for k, p in enumerate(procs):
                     p.stdin.write(outs[min(k, len(outs) - 1)].tobytes())
                 _add(_STATE["draw_stats"], overlay_download_s=t1 - t0, write_s=time.perf_counter() - t1)
-                continue
-            frame = draw_frame(g)
-            if overlays is None:
-                for p in procs:
-                    p.stdin.write(frame.tobytes())
-                continue
-            procs[0].stdin.write(overlays.apply(frame, g).tobytes())
-            if len(procs) > 1:
-                procs[1].stdin.write(overlays.apply(frame, g, captions=False).tobytes())
-        for p in procs:
-            p.stdin.close()
+            else:
+                frame = draw_frame(g)
+                if overlays is None:
+                    for p in procs:
+                        p.stdin.write(frame.tobytes())
+                else:
+                    procs[0].stdin.write(overlays.apply(frame, g).tobytes())
+                    if len(procs) > 1:
+                        procs[1].stdin.write(overlays.apply(frame, g, captions=False).tobytes())
+            with _SHOTS_LOCK:
+                _STATE["frames_done"] = _STATE.get("frames_done", 0) + 1
+        _close_inputs(procs)
     except BrokenPipeError:
-        pass
-    for p in procs:
-        err = p.stderr.read().decode(errors="replace")
-        if p.wait() != 0:
+        # an encoder stopped early: its exit code and log say why (below). Every encoder's input is closed first -
+        # one left open (the MLS copy's, when the master's broke) waits for frames forever, and so did the chunk
+        _close_inputs(procs)
+    except BaseException:
+        done = False
+        if abort is not None:
+            abort.set()              # the other chunks stop too: the render fails now, not after every chunk is drawn
+        raise
+    finally:
+        if not done:                 # this chunk failed: its encoders are stopped, not left waiting for frames
+            for p in procs:
+                p.kill()
+                p.wait()
+            for f in logs:
+                f.close()
+    for p, f in zip(procs, logs):
+        rc = p.wait()
+        f.seek(0)
+        err = f.read().decode(errors="replace")
+        f.close()
+        if rc != 0:
+            if abort is not None:
+                abort.set()
             raise WorkerError("encode_failed", err[-2000:])
+    for f in logs:
+        try:
+            os.remove(f.name)
+        except OSError:
+            pass
     return part
 
 
@@ -386,15 +477,81 @@ def _segment_inputs(m, music_path: str, first_input: int, tail: str) -> tuple[li
     return ins, ";".join(parts) + ";" + chain + ";" + tail
 
 
+def _run_chunks(pool, tasks, progress, n: int, live: bool) -> list[str]:
+    """The chunks on `pool`; their parts in chunk order. progress(frames done, n) is called from this thread
+    (the job's progress reporter is this thread's): live - frames as they are drawn (threads in this process),
+    else the frames of finished chunks (worker processes). Progress used to count finished chunks in chunk order,
+    and with the chunks drawn side by side the first finished ~60 % of the way in: the bar sat at 0 till then.
+    The first failure ends the render: chunks not started are cancelled, the running ones stop at their next
+    frame (threads), and the error raised is the failing chunk's, not another chunk's RenderAborted."""
+    from concurrent.futures import FIRST_EXCEPTION, wait
+    futs = {pool.submit(_encode_chunk, t): t for t in tasks}
+    parts: dict[int, str] = {}
+    pending, finished, last = set(futs), 0, -1
+    while pending:
+        done, pending = wait(pending, timeout=2.0, return_when=FIRST_EXCEPTION)
+        errors: list[BaseException] = [e for f in done if (e := f.exception()) is not None]
+        if errors:
+            abort = _STATE.get("abort")
+            if abort is not None:
+                abort.set()
+            for f in pending:
+                f.cancel()
+            rest, _ = wait([f for f in pending if not f.cancelled()])
+            errors += [e for f in rest if (e := f.exception()) is not None]
+            raise next((e for e in errors if not isinstance(e, RenderAborted)), errors[0])
+        for f in done:
+            t = futs[f]
+            parts[t[0]] = f.result()
+            finished += t[2] - t[1]
+        if progress:
+            d = min(n, _STATE.get("frames_done", 0) if live else finished)
+            if d != last:
+                progress(d, n)
+                last = d
+    return [parts[k] for k in sorted(parts)]
+
+
+def _gpu_mem_start(device):
+    """The device allocator's counters before the render (None off CUDA)."""
+    if device is None or getattr(device, "type", None) != "cuda":
+        return None
+    import torch
+    torch.cuda.reset_peak_memory_stats(device)
+    return torch.cuda.memory_stats(device)
+
+
+def _gpu_mem_end(device, before) -> dict | None:
+    """What the render took on the device: peak allocated / reserved (GB), the device's free memory at the end,
+    and the allocator's retries (each: a request that did not fit, every cached block freed - waiting for the
+    device - and tried again; many mean the render is short of memory and slowed throughout) and its
+    out-of-memory errors during the render. The cache is then given back (other processes share the GPU)."""
+    if before is None:
+        return None
+    import torch
+    try:
+        s = torch.cuda.memory_stats(device)
+        free, total = torch.cuda.mem_get_info(device)
+        out = {"peak_allocated_gb": round(s.get("allocated_bytes.all.peak", 0) / 2**30, 2),
+               "peak_reserved_gb": round(s.get("reserved_bytes.all.peak", 0) / 2**30, 2),
+               "alloc_retries": s.get("num_alloc_retries", 0) - before.get("num_alloc_retries", 0),
+               "ooms": s.get("num_ooms", 0) - before.get("num_ooms", 0),
+               "device_free_gb_at_end": round(free / 2**30, 2), "device_total_gb": round(total / 2**30, 2)}
+        torch.cuda.empty_cache()
+        return out
+    except Exception:  # noqa: BLE001 - a report only
+        return None
+
+
 def render_direct(plan, workdir: str, warnings: list | None = None, music_path: str | None = None,
                   workers: int | None = None, voice_path: str | None = None, timings=None,
                   progress=None, splat=None, splat_supersample: float = 1.5, photo_device=None,
-                  x264_preset: str | None = None) -> str:
+                  x264_preset: str | None = None, draw_profile: bool = False) -> str:
     """Draw and encode the whole tour; returns <workdir>/out.mp4 (and writes <workdir>/out_hevc.mp4,
     the H.265 copy with the same audio, and <workdir>/out_mls.mp4, the MLS copy without the room
     labels, when the plan asks for them). timings: a tour_worker.timing.Stopwatch (stages
-    draw_encode, audio, join; info render_workers, chunks); progress(done, total): called as
-    chunks finish. splat: the scene renderer for a plan 1.6 tour (render/splat_shot.make_renderer);
+    draw_encode, audio, join; info render_workers, chunks); progress(frames done, frames): called
+    as frames are drawn (every ~2 s; worker processes: as their chunks finish). splat: the scene renderer for a plan 1.6 tour (render/splat_shot.make_renderer);
     its frames are drawn in this process, in order (one GPU), and fed to the same chunk encoders.
     photo_device: a torch device (render/frames_gpu.photo_device) - photo frames are then drawn on it
     in this process (composition and overlays too), and the chunks encoded by threads, as for 3D."""
@@ -410,12 +567,12 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
         raise WorkerError("scene_render_failed", "a 3D plan needs its scene renderer")
     if getattr(splat, "stage_s", None) is not None:    # the renderer is cached across jobs: this job's stages only
         splat.stage_s.clear()
-    if getattr(plan.output, "parallax", None) is not None and photo_device is not None:
-        # the GPU photo path draws no parallax (yet): the tour as without it
-        warnings is not None and warnings.append("enhancement_dropped:tour:parallax:gpu_photo_path")
-        plan.output.parallax = None
     sws = [ShotWarp(plan, shot, t["render_frames"], images, warnings)   # validate early; warnings once
            for shot, t in zip(plan.shots, tl) if shot.camera.type not in ("bezier_path", "video_clip")]
+    if photo_device is not None and any(hasattr(getattr(sw, "par", None), "homographies") for sw in sws):
+        # the rigid-layer parallax drawer (method "layers") has no device version: its tour is drawn on the CPU
+        warnings is not None and warnings.append("photo_gpu_unavailable:parallax_layers")
+        photo_device = None
     n = total_frames(plan)
     if getattr(plan.output, "motion_blur", None) is not None:
         if sws:                               # (the GPU photo path blurs too: frames_gpu.GpuShot.frame_t)
@@ -454,18 +611,27 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
                 sys.setswitchinterval(0.0005)
             if in_process or workers <= 1 or len(tasks) <= 1:
                 _init(plan, images, splat, splat_supersample, photo_device, x264_preset)
-                if in_process and workers > 1 and len(tasks) > 1:
-                    with ThreadPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
-                        for part in pool.map(_encode_chunk, tasks):
-                            parts.append(part)
+                mem0 = _gpu_mem_start(photo_device)
+                from tour_worker.render import frames_gpu
+                if draw_profile:             # per-step GPU times for this render (request draw_profile; slower)
+                    frames_gpu._PROFILE_JOB.set()
+                try:
+                    if in_process and workers > 1 and len(tasks) > 1:
+                        with ThreadPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
+                            parts = _run_chunks(pool, tasks, progress, n, live=True)
+                    else:
+                        for t in tasks:
+                            parts.append(_encode_chunk(t))
                             if progress:
-                                progress(len(parts), len(tasks))
-                else:
-                    for t in tasks:
-                        parts.append(_encode_chunk(t))
-                        if progress:
-                            progress(len(parts), len(tasks))
-                sys.setswitchinterval(switch)
+                                progress(_STATE.get("frames_done", 0), n)
+                finally:
+                    sys.setswitchinterval(switch)
+                    frames_gpu._PROFILE_JOB.clear()
+                    if photo_device is not None:
+                        _STATE["shots"].clear()        # the shots' device memory back (next job, other processes)
+                        mem = _gpu_mem_end(photo_device, mem0)
+                        if mem is not None and timings is not None:
+                            timings.info["photo_gpu_memory"] = mem
                 if photo_device is not None and timings is not None:
                     timings.info.update(photo_draw_parts={k: round(v, 1) for k, v in _STATE.get("draw_stats", {}).items()})
                 if three_d and timings is not None:
@@ -477,10 +643,7 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
             else:
                 with ProcessPoolExecutor(max_workers=min(workers, len(tasks)), mp_context=mp.get_context("spawn"),
                                          initializer=_init, initargs=(plan, images, None, 1.5, None, x264_preset)) as pool:
-                    for part in pool.map(_encode_chunk, tasks):
-                        parts.append(part)
-                        if progress:
-                            progress(len(parts), len(tasks))
+                    parts = _run_chunks(pool, tasks, progress, n, live=False)
         with stage("audio"):
             audio = _audio_track(plan, music_path, os.path.join(td, "audio.wav"), voice_path)
         with stage("join"):

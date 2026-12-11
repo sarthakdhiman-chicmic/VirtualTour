@@ -128,6 +128,7 @@ PACE_SEEN_KINDS = ("door_pan",)   # ... these moves (a pan held in a doorway: tr
 PACE_PEAK_SHARE = 0.85        # a paced move's peak turn / travel under this share of the caps
 PACE_CUT_RATIO = 1.2          # a move enters within this of the previous shot's exit speed (the band's PLAN_RATIO)
 DOOR_LEAD = 0.6               # m before a room's door a walk in through it always starts (paced or shortened)
+DEEPER_KEEPS = (0.8, 0.6)     # a walk-in blocked at its start is tried from a step further in (_deeper_walk_ins)
 TILT_MAX = 12.0              # deg: a push may tilt down this far at its end to frame its subject with floor
 KEEP_PER_KIND = 40            # a room's arcs / pans judged further: the best by their own score
 OWN_POINTS = 16              # candidate points spread over a room's own floor, besides the space's
@@ -328,14 +329,18 @@ DETAIL_PITCH_MAX = 30.0
 DETAIL_NOT_PREV = 0.9       # m: a close-up's object this near the previous shot's last aim is what it already showed
 
 
-def move_motion(m, end: bool):
+def move_motion(m, end: bool, back: float = 0.0, span: float = 0.0):
     """A move's on-screen motion leaving (end) or entering its shot, at a steady pace, in the units
     of render/continuity.py (only its direction is compared): the eye's travel seen at
-    REF_DEPTH_M and the view's turn over the field of view, over the first / last few samples."""
+    REF_DEPTH_M and the view's turn over the field of view, over the first / last few samples.
+    back: leaving, as it is `back` (0-1) of the path before its end - where a shot cut early leaves.
+    span: over this share (0-1) of the path instead of a few samples - the direction of a move that starts
+    (nearly) standing still is noise over the first samples (a trial walk-in: 0.01, 0.00, 0.02 %fw/s)."""
     from tour_worker.render.continuity import REF_DEPTH_M, Motion
     eye, tgt = m.eye3, np.asarray(m.tgt, float)
-    k = min(4, len(eye) - 1)
-    i0, i1 = (len(eye) - 1 - k, len(eye) - 1) if end else (0, k)
+    k = min(max(4, int(round(span * (len(eye) - 1))) if span else 4), len(eye) - 1)
+    last = len(eye) - 1 - (int(round(back * (len(eye) - 1))) if end else 0)
+    i0, i1 = (max(0, last - k), last) if end else (0, k)
     up = np.array([0.0, 0.0, 1.0])
     d0 = (tgt[i0] - eye[i0]) / max(np.linalg.norm(tgt[i0] - eye[i0]), 1e-9)
     d1 = (tgt[i1] - eye[i1]) / max(np.linalg.norm(tgt[i1] - eye[i1]), 1e-9)
@@ -382,8 +387,8 @@ def _route_point(poly: np.ndarray, s_: np.ndarray, s: float) -> np.ndarray:
 def ends_backward(m) -> bool:
     """The move leaves its shot moving backward (render/continuity.py's forward-back test against a
     forward move): the shot before a forward flight out of the room would reverse into it."""
-    from tour_worker.render.continuity import Motion, _axial_reversal
-    return _axial_reversal(_unit(move_motion(m, end=True)), Motion(0.0, 0.0, 10.0))
+    from tour_worker.render.continuity import Motion
+    return cut_test(_unit(move_motion(m, end=True)), Motion(0.0, 0.0, 10.0))[1]
 
 
 def breaks_into(m, nxt) -> bool:
@@ -396,10 +401,42 @@ def breaks_into(m, nxt) -> bool:
                               # entered by a cut, not walked into: plan._fly_on)
     if nxt is True:
         return ends_backward(m)
-    from tour_worker.render.continuity import MAX_TURN_DEG, _axial_reversal, _turn_deg
-    a, b = _unit(move_motion(m, end=True)), _unit(nxt)
-    turn = _turn_deg(a, b)
-    return _axial_reversal(a, b) or (turn is not None and turn > MAX_TURN_DEG)
+    from tour_worker.render.continuity import MAX_TURN_DEG
+    for back in (0.0, EARLY_CUT):
+        turn, rev = cut_test(_unit(move_motion(m, end=True, back=back)), _unit(nxt))
+        if rev or (turn is not None and turn > MAX_TURN_DEG):
+            return True
+    return False
+
+
+# the sync may cut a shot this share of its path before the path's end (the handle, and a shot it shortens to
+# a beat: the green house's dining angle, 4.4 s played of a 6.0 s path, left backward where its path ended
+# sideways - a forward-back cut into the next room's walk-in, 2026-12-09)
+EARLY_CUT = 0.27
+
+
+# the planner's cut test counts a sideways / forward component from this share of an end's speed -
+# under the render's SIGNIFICANT (render/continuity.py, 0.25), so a move at that edge is judged as the
+# render may see it (green house 2026-12-09: a bathroom back-out 25.0 % sideways was planned as
+# straight back after a pan right, played 25.1 % sideways left - a 152 deg turn at the cut)
+CUT_SIGNIFICANT = 0.2
+
+
+def cut_test(a, b) -> tuple[float | None, bool]:
+    """(lateral turn in degrees or None, forward-back reversal) across a cut from exit a to entry b,
+    as render/continuity.py measures them, with CUT_SIGNIFICANT in place of its SIGNIFICANT."""
+    from tour_worker.render.continuity import STILL
+
+    def side(m):
+        return m.lateral >= max(STILL, CUT_SIGNIFICANT * m.speed)
+
+    def axial(m):
+        return abs(m.f) >= max(STILL, CUT_SIGNIFICANT * m.speed)
+    turn = None
+    if side(a) and side(b):
+        d = abs(math.degrees(math.atan2(b.y, b.x) - math.atan2(a.y, a.x))) % 360
+        turn = min(d, 360 - d)
+    return turn, axial(a) and axial(b) and (a.f > 0) != (b.f > 0)
 
 
 def _unit(mo):
@@ -1852,13 +1889,14 @@ class RoomMoves:
     def cut_cost(self, m: Move) -> float:
         """Continuous cuts (client review 2026-11-20, item 5): entering m from the previous shot's
         exit - a lateral turn over 45 deg or forward into backward costs CUT_TURN_W / CUT_AXIAL_W,
-        carrying the move on earns CUT_SAME_W. Measured as render/continuity.py measures a cut."""
+        carrying the move on earns CUT_SAME_W. Measured as render/continuity.py measures a cut, with
+        a margin (cut_test)."""
         prev = self.__dict__.get("_last_exit")
         if prev is None:
             return 0.0
-        from tour_worker.render.continuity import MAX_TURN_DEG, _axial_reversal, _turn_deg
+        from tour_worker.render.continuity import MAX_TURN_DEG
         a, b = _unit(prev), _unit(move_motion(m, end=False))
-        turn, rev = _turn_deg(a, b), _axial_reversal(a, b)
+        turn, rev = cut_test(a, b)
         cost = (CUT_TURN_W if turn is not None and turn > MAX_TURN_DEG else 0.0) + (CUT_AXIAL_W if rev else 0.0)
         if not cost and ((turn is not None and turn <= 20.0) or (a.f > 2.5 and b.f > 2.5)):
             cost = -CUT_SAME_W
@@ -2317,6 +2355,7 @@ class RoomMoves:
                 break
         if not cands:
             return None, [f"{kind}_no_move:{room}:" + "/".join(f"{k}{v}" for k, v in st.items() if v)]
+        deeper: list[Move] = []
         for m in cands:                         # at the 3D pace, into the cut before (to_pace) ...
             least = PACE_MIN_KEEP
             if through and end_room is not None:  # ... never past DOOR_LEAD before its room's door
@@ -2326,8 +2365,20 @@ class RoomMoves:
                 if k_ and arc_[-1] > 1e-6:
                     least = max(least, 1.0 - max(0.0, arc_[k_] - DOOR_LEAD) / arc_[-1])
             self.to_pace(m, m.why["dur_s"] + extra_s, least=least)
+            if through and not geometry_only:
+                deeper += self._deeper_walk_ins(m, least)
         if geometry_only:
             return max(cands, key=lambda m: m.score), []
+        cands = cands + deeper
+        if through and not matched and self.continuous:
+            # the walk-in is cut to from the shot before it: a candidate that starts against that shot's exit
+            # (a turn past 45 deg, or forward after a backward exit) loses score - the flight is chosen on its
+            # own checks, and the room's last shot was only matched to a trial one (green house 2026-12-09: the
+            # dining's last angle ended backward, the walk-in into the bedroom started straight forward)
+            for m in cands:
+                cost = self.cut_cost(m)
+                if cost > 0:
+                    m.score -= cost
         # _check's speed test takes one length: the longest leg's (each passed its own above); the
         # flight's own render budget
         self._budget = {"kinds": {}, "left": FLIGHT_CHECKS}
@@ -2346,6 +2397,26 @@ class RoomMoves:
         best.why.update(candidates=len(cands), occlusion=round(best.occ, 3))
         self.record(best)
         return best, []
+
+    def _deeper_walk_ins(self, m: Move, least: float) -> list[Move]:
+        """Copies of the walk-in m (already at the 3D pace) starting deeper along it - the start trimmed to
+        DEEPER_KEEPS of what is left, never under `least` of the whole path (DOOR_LEAD before the room's door).
+        A walk-in whose first frames stand in the door's frame fails the lens check at its start; the same walk
+        from a step further in does not (green house 2026-12-09: all 48 candidates blocked, the primary bedroom
+        was entered by a back-out - on the 11-30 labels one candidate that happened to start deeper passed)."""
+        import dataclasses
+        had = float(m.why.get("paced_keep", 1.0))
+        out = []
+        for k in DEEPER_KEEPS:
+            if had * k < least - 1e-6:
+                continue
+            v = dataclasses.replace(m, eye=m.eye.copy(), tgt=np.asarray(m.tgt, float).copy(),
+                                    z=None if m.z is None else m.z.copy(), occ=None,
+                                    why={**m.why, "paced_keep": round(had * k, 2), "deeper_start": k})
+            trim_move_start(v, k)
+            v.why.pop("front_m", None)
+            out.append(v)
+        return out
 
     def _enter_after_exit(self, room, piece, route, rmin, dur, earlier) -> list[Move]:
         sp = self.space

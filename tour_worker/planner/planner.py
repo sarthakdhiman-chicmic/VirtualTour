@@ -579,7 +579,7 @@ def _build_shot_plan(
     if music is not None:
         chosen_plan_version = "1.5"
 
-    # transitions chosen by content: cuts by default, whip / push into a new part of the home, a fade
+    # transitions chosen by content: cuts by default, a fade
     # for daylight <-> twilight (planner/transitions.py); centred on the cuts, so they stay on the beat
     if cfg.transitions and mode == "cinematic" and len(final_shots) > 1:
         choose_transitions(final_shots, cfg.dusk_photos)

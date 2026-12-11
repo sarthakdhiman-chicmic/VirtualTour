@@ -5,7 +5,7 @@ Request:  {"job_type": "tour_plan", "job_id": ..., "listing_id": ...,
            "segments"?: {photo_id: [region, ...] | None}, "scenes"?: {photo_id: summary | None},
            "music_track"?: {"track_id", "s3_uri", "sha256", "analysis"},
            "options"?: {"preset", "budget_blocked", "output_width", "output_height", "max_total_s",
-                        "max_bytes", "hevc", "pacing"?: slow|normal|fast,
+                        "max_bytes", "hevc", "parallax"?: bool (default true), "parallax_cap_px"?: 4-48, "pacing"?: slow|normal|fast,
                         "room_labels"?: {"font", "scale", "placement"}, "mls_copy"}}
 Response: {"status": "completed", "plan": {...}, "plan_hash": ..., "scoring": {...},
            "warnings": [...], "seconds": ...}
@@ -102,10 +102,12 @@ def _planner_config(req: TourPlanRequest, **extra_fields):
         extra["outdoor_boost"] = pre["outdoor_boost"]
     if pre.get("open_high"):
         extra["music_v2_open_high"] = 6.0
+    if opts.parallax_cap_px is not None:
+        extra["parallax_cap_px"] = opts.parallax_cap_px
     return PlannerConfig(**extra, **extra_fields, pacing=opts.pacing or pre["pacing"],
                          output_width=opts.output_width, output_height=opts.output_height,
                          max_total_s=opts.max_total_s, output_max_bytes=opts.max_bytes,
-                         output_hevc=opts.hevc, output_mls_copy=opts.mls_copy,
+                         output_hevc=opts.hevc, output_mls_copy=opts.mls_copy, parallax=opts.parallax,
                          output_room_labels=opts.room_labels.model_dump() if opts.room_labels else None,
                          output_branding=branding, voiceover=_voiceover(opts.voiceover))
 
@@ -122,7 +124,7 @@ def _run_plan_3d(req: TourPlanRequest, storage, workdir: str, sw, t0: float) -> 
         cache = get_settings().scene_cache_dir         # the scene cache (SCENE_CACHE_DIR): fetched once
         with sw.stage("scene_fetch"):
             path = ensure_scene(sc.uri, sc.sha256, sc.format, storage, cache or os.path.join(workdir, "scene"),
-                                req.image_urls.get(sc.uri))
+                                req.image_urls.get(sc.uri), verify=get_settings().scene_verify_hash)
         with sw.stage("scene_load"):
             model = load_scene(path, sc.format, max_sh_degree=0)
         if not cache:

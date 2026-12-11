@@ -18,6 +18,8 @@ Each cut (shot k -> k+1, a hard cut) is checked against LIMITS:
   direction the lateral direction turns by at most MAX_TURN_DEG; forward never meets backward
             (a push-in into a pull-out). Either is allowed at a change of part of the home,
             recorded on the incoming shot (Shot.cut_reason; reported as the row's "reset")
+  easing    a move planned for continuous cuts (it has path_s) never eases into or out of a cut: ease_in
+            is for the tour's first shot, ease_out for its last, linear between (item 2)
   beat      the cut lands within BEAT_TOL_FRAMES of the beat the sync chose for it
             (plan.music.cut_beats_s; plans without it are not judged on this)
 Fades (daylight <-> twilight, a drone clip into the house) and video clips are not cuts on motion:
@@ -223,10 +225,25 @@ def report(plan) -> list[dict]:
                     row["breaks"].append("direction_turn")
                 if row["axial_reversal"]:
                     row["breaks"].append("forward_back")
+            if _eased_into_cut(a, b):
+                row["breaks"].append("eased_cut")
             if row["beat_offset_frames"] is not None and abs(row["beat_offset_frames"]) > BEAT_TOL_FRAMES + 1e-6:
                 row["breaks"].append("off_beat")
         rows.append(row)
     return rows
+
+
+def _easing(shot) -> str | None:
+    """The easing of a move planned for continuous cuts (path_s set); None for any other camera."""
+    cam = shot.camera
+    if not getattr(cam, "path_s", None):
+        return None
+    return getattr(cam.easing, "value", cam.easing)
+
+
+def _eased_into_cut(a, b) -> bool:
+    """The outgoing shot eases out, or the incoming one eases in, at a cut between two shots."""
+    return _easing(a) in ("ease_out", "ease_in_out") or _easing(b) in ("ease_in", "ease_in_out")
 
 
 def violations(rows: list[dict]) -> list[str]:
@@ -240,7 +257,7 @@ def summary(rows: list[dict]) -> dict:
     return {"cuts": len(rows), "judged": len(judged), "within_limits": sum(not r["breaks"] for r in judged),
             "seamless": sum(bool(r.get("seamless")) for r in rows),
             "stopped": count("stopped"), "speed_jump": count("speed_jump"), "direction_turn": count("direction_turn"),
-            "forward_back": count("forward_back"), "off_beat": count("off_beat"),
+            "forward_back": count("forward_back"), "eased_cut": count("eased_cut"), "off_beat": count("off_beat"),
             "limits": {"speed_ratio": SPEED_RATIO, "max_turn_deg": MAX_TURN_DEG, "still_pct_fw_s": STILL,
                        "beat_tol_frames": BEAT_TOL_FRAMES, "ref_depth_m": REF_DEPTH_M, "measure_s": MEASURE_S}}
 

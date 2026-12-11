@@ -59,9 +59,37 @@ class S3Storage(Storage):
             raise ValueError("Not an S3 URI")
         parts = uri[5:].split("/", 1)
         from boto3.s3.transfer import TransferConfig
-        # big objects (a 3D scene is 1-5 GB) in 32 MB parts, 16 at once; small ones are one GET as before
-        self._get_client().download_file(parts[0], parts[1], dest, Config=TransferConfig(
-            multipart_threshold=64 * 2**20, multipart_chunksize=32 * 2**20, max_concurrency=16))
+        cfg = TransferConfig(multipart_threshold=64 * 2**20, multipart_chunksize=32 * 2**20, max_concurrency=16)
+        # a big object (a 3D scene is 1-5 GB) is reported on as it comes in (MB fetched of MB), so a caller
+        # polling the job sees "downloading" and how far, not silence
+        callback = self._download_progress(parts[0], parts[1])
+        # big objects in 32 MB parts, 16 at once; small ones are one GET as before
+        self._get_client().download_file(parts[0], parts[1], dest, Config=cfg, Callback=callback)
+
+    def _download_progress(self, bucket: str, key: str):
+        """A boto3 Callback that reports the bytes fetched to the job's reporter; None for a small object or
+        when no job is being reported. Never raises: reporting must not fail a download."""
+        try:
+            from tour_worker import progress
+
+            rep = progress.current()           # the transfer threads have no job context: keep it here
+            if rep is None:
+                return None
+            total = self._get_client().head_object(Bucket=bucket, Key=key)["ContentLength"]
+            if total < 64 * 2**20:
+                return None
+            lock, fetched = threading.Lock(), [0]
+
+            def callback(n: int) -> None:
+                try:
+                    with lock:
+                        fetched[0] += n
+                        rep.progress(int(fetched[0] // 2**20), int(total // 2**20), "MB")
+                except Exception:                       # noqa: BLE001
+                    pass
+            return callback
+        except Exception:                               # noqa: BLE001
+            return None
 
     def put(self, path: str, uri: str) -> None:
         if not uri.startswith("s3://"):

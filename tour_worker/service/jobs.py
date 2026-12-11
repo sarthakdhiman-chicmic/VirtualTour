@@ -70,6 +70,10 @@ class Job:
                 body["executionTime"] = int(round((self.finished_at - self.started_at) * 1000))
         if self.status == COMPLETED:
             body["output"] = self.output
+        elif self.status in (IN_QUEUE, IN_PROGRESS):
+            # what the job is doing now (progress.snapshot): the running stage with its count, so a caller sees
+            # it was accepted and how far it has got (as the merged articulait-ai service shows it)
+            body["progress"] = progress.snapshot(self.id) or {"stage": "starting", "label": "Accepted, starting"}
         if self.error is not None:
             body["error"] = self.error
         return body

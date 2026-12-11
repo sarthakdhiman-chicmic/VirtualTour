@@ -41,7 +41,9 @@ class PlannerConfig(BaseModel):
     # slide against far ones the way the move goes; parallax_cap_px is the near-far disparity at a
     # 1920-wide copy of the photo (16 px approved on the prototype 2026-11-25). 3D shots: their own depth
     parallax: bool = True              # per pixel (option B, user 2026-11-30); parked 2026-11-26 - 11-30 for the layers' tearing
-    parallax_cap_px: float = 16.0
+    # 16 (approved on the prototype 2026-11-25) is under 1 % of the frame width: not visible in a render (user
+    # 2026-12-09). 48 = 2.5 %; a request may set its own (options.parallax_cap_px) - confirm on a render
+    parallax_cap_px: float = 48.0
     # set by the planner for the sync (planner.cut_windows): per shot, the earliest cut where its move
     # still moves (None: no limit); not a setting
     cut_windows: list | None = None
@@ -65,7 +67,7 @@ class PlannerConfig(BaseModel):
     output_room_labels: dict | None = None   # {font, scale, placement}: room-name captions; None: none
     output_mls_copy: bool = False         # also the MLS copy, without captions (the plan's output.mls_copy)
     staged_photos: frozenset[str] = frozenset()   # photo ids of virtually staged photos
-    transitions: bool = True              # content-chosen whip / push / fade (planner/transitions.py); off: all cuts
+    transitions: bool = True              # content-chosen fade (daylight <-> twilight) (planner/transitions.py); off: all cuts
     dusk_photos: frozenset[str] = frozenset()   # photo ids of twilight photos (planner/transitions.py is_dusk)
     voiceover: dict | None = None         # {uri, balance}: the plan's voiceover
     output_branding: dict | None = None   # title card / end card / corner logo (the plan's output.branding)
