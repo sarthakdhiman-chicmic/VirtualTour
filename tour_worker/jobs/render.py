@@ -193,12 +193,26 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
         if request.get("stack_profile"):         # where the wall time goes, every thread sampled (tuning)
             from tour_worker.stack_sampler import StackSampler
             sampler = StackSampler()
-        with sampler if sampler is not None else contextlib.nullcontext():
+        prof = None
+        if request.get("torch_profile"):         # torch ops' CPU and CUDA times (tuning; slow)
+            import torch.profiler as tp
+            acts = [tp.ProfilerActivity.CPU] + ([tp.ProfilerActivity.CUDA] if dev is not None else [])
+            prof = tp.profile(activities=acts)
+        workers = int(request["render_workers"]) if request.get("render_workers") else settings.render_workers
+        with sampler if sampler is not None else contextlib.nullcontext(), \
+                prof if prof is not None else contextlib.nullcontext():
             out_path = render_direct(plan, workdir, warnings=warnings, music_path=music_path, voice_path=voice_path,
-                                     workers=settings.render_workers, timings=sw, progress=chunks_done,
+                                     workers=workers, timings=sw, progress=chunks_done,
                                      photo_device=dev, **three_d, **preset)
         if sampler is not None:
             sw.info["stack_profile"] = sampler.summary()
+        if prof is not None:
+            ka = prof.key_averages()
+            sw.info["torch_profile"] = {
+                "by_cpu": ka.table(sort_by="cpu_time_total", row_limit=40, max_name_column_width=60),
+                "by_self_cpu": ka.table(sort_by="self_cpu_time_total", row_limit=40, max_name_column_width=60),
+                "by_cuda": (ka.table(sort_by="cuda_time_total", row_limit=25, max_name_column_width=60)
+                            if dev is not None else None)}
 
         sw.lap()
         verify(out_path, plan)

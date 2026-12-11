@@ -40,6 +40,11 @@ class TourRenderRequest(_Request):
     # tuning only: every thread's stack sampled during the render (tour_worker/stack_sampler.py); the most-sampled
     # lines in the timings (stack_profile) - where the wall time goes when a profiler cannot attach
     stack_profile: bool = False
+    # tuning only: chunks encoded at once instead of the settings' render_workers (1: one thread draws every frame)
+    render_workers: Optional[int] = Field(default=None, ge=1, le=32)
+    # tuning only: torch.profiler around the render - the top torch ops by CPU and by CUDA time in the timings
+    # (torch_profile); with render_workers=1 every op is on the profiled thread. Slow; never in production
+    torch_profile: bool = False
 
 
 class SegmentImage(BaseModel):
