@@ -170,10 +170,15 @@ def create_app(settings: Settings | None = None, store: JobStore | None = None) 
 
 def _splat_info(settings: Settings) -> dict:
     """3D tours (plan 1.6): the backend this service draws with, and the installed versions of
-    gsplat / torch (package metadata only: /health never imports torch or touches the GPU)."""
+    gsplat / torch (package metadata, or the loaded module's own version when this process already imported it:
+    the two can differ after a half-finished pip install; /health never imports torch or touches the GPU)."""
+    import sys
     from importlib.metadata import PackageNotFoundError, version
 
     def _v(name: str) -> str | None:
+        mod = sys.modules.get(name)
+        if mod is not None and getattr(mod, "__version__", None):
+            return str(mod.__version__)
         try:
             return version(name)
         except PackageNotFoundError:
