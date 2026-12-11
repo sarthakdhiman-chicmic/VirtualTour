@@ -5,8 +5,7 @@
 #   .pod/models       segmentation weights (MODELS_DIR)
 #   .pod/run          the service's pid, log and job records (JOBS_DIR)
 #   .pod/torch_extensions  gsplat's compiled CUDA kernels (built once, on first use)
-# Scene files are not kept on disk (fetched per job, deleted once loaded) unless SCENE_CACHE_DIR
-# is set in the env file. start.sh sources this too. A setting already in the env file wins over these defaults.
+# Scene files are kept under .pod/scenes by sha256 (SCENE_CACHE_DIR; empty in the env file: not kept). start.sh sources this too. A setting already in the env file wins over these defaults.
 _TW_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 POD_DIR="${POD_DIR:-$_TW_REPO/.pod}"
 ENV_FILE="${ENV_FILE:-$_TW_REPO/worker.env}"
@@ -17,6 +16,9 @@ fi
 set -a
 . "$ENV_FILE"
 MODELS_DIR="${MODELS_DIR:-$POD_DIR/models}"
+# scenes kept on the volume by sha256: a cold pod start does not spend minutes downloading a 1-5 GB scene again
+# (set SCENE_CACHE_DIR= empty in the env file to keep nothing on disk)
+SCENE_CACHE_DIR="${SCENE_CACHE_DIR-$POD_DIR/scenes}"
 JOBS_DIR="${JOBS_DIR:-$POD_DIR/run/jobs}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8000}"

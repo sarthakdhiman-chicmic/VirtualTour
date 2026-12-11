@@ -34,6 +34,9 @@ class TourRenderRequest(_Request):
     # tuning only: per-step GPU draw times of this render in its timings (photo_draw_parts) - waits on the GPU
     # at each step, so the render is slower; to find where a render's time goes without a restart
     draw_profile: bool = False
+    # tuning only: frames drawn on the GPU at once (1-8; each in its own CUDA stream) instead of
+    # TOUR_GPU_DRAW_SLOTS (default 1) - to time it without a restart
+    draw_slots: Optional[int] = Field(default=None, ge=1, le=8)
 
 
 class SegmentImage(BaseModel):

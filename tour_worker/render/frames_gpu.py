@@ -21,7 +21,63 @@ import numpy as np
 
 from tour_worker.motion import region as R
 
-GPU_LOCK = threading.Lock()
+GPU_LOCK = threading.Lock()      # (kept for callers; the frame drawer takes a draw slot, below)
+
+
+class _DrawSlots:
+    """How many frames are drawn on the device at once. 1 (the default): one at a time under a lock, on the
+    default stream - the drawer's behaviour until 2026-12-11. n > 1: n threads draw at the same time, each in its
+    own CUDA stream: the GPU was ~3 GB of 79 in use with 27 encoder threads waiting on one frame at a time (pod
+    profile, 2026-12-10: 0.25-0.37 s a frame, a good part of it host-side launches and syncs the next frame can
+    overlap). The frames are the same ops in the same order, so the same pixels."""
+
+    def __init__(self, n: int):
+        self.n = max(1, int(n))
+        self.sem = threading.Semaphore(self.n)
+        self.lock = threading.Lock()
+        self.free: list = []
+
+
+_SLOTS = _DrawSlots(int(os.environ.get("TOUR_GPU_DRAW_SLOTS", "1") or 1))
+
+
+def set_draw_slots(n: int | None) -> int:
+    """Set the number of concurrent frame draws (None: the TOUR_GPU_DRAW_SLOTS default); returns it. Call it
+    between renders, not during one."""
+    global _SLOTS
+    _SLOTS = _DrawSlots(n if n else int(os.environ.get("TOUR_GPU_DRAW_SLOTS", "1") or 1))
+    return _SLOTS.n
+
+
+def draw_slots() -> int:
+    return _SLOTS.n
+
+
+import contextlib   # noqa: E402
+
+
+@contextlib.contextmanager
+def draw_slot(device):
+    """A place to draw one frame on `device`: with 1 slot the global lock and the default stream; with more, a
+    slot of its own with a CUDA stream, synchronised before it is given back (the frame is finished, and its
+    memory is no one's but the caller's)."""
+    slots = _SLOTS
+    if slots.n == 1 or getattr(device, "type", "cpu") != "cuda":
+        with GPU_LOCK:
+            yield
+        return
+    import torch
+    slots.sem.acquire()
+    with slots.lock:
+        stream = slots.free.pop() if slots.free else torch.cuda.Stream(device)
+    try:
+        with torch.cuda.stream(stream):
+            yield
+        stream.synchronize()
+    finally:
+        with slots.lock:
+            slots.free.append(stream)
+        slots.sem.release()
 FEATHER_MIN = 1e-3         # a region's feather weight at or under this moves nothing (apply_regions)
 
 
@@ -294,7 +350,7 @@ class GpuShot:
         sw = self.sw
         t0 = time.perf_counter()
         t1 = time.perf_counter()
-        with GPU_LOCK, torch.no_grad():
+        with draw_slot(self.dev), torch.no_grad():
             t2 = time.perf_counter()
             clk = _Clock(self.dev, stats)
             # the sky on the device too (GpuSky): the CPU is left to the encoders
@@ -341,6 +397,8 @@ class GpuShot:
                 img = draw(sw.homography(f))
             out = torch.round(img).clamp_(0, 255).to(torch.uint8)
             clk("out")
+        if self.dev.type == "cuda" and draw_slots() > 1:
+            out.record_stream(torch.cuda.current_stream(self.dev))     # (drawn on a slot's stream, used on this one)
         if stats is not None:
             t3 = time.perf_counter()
             _add(stats, sky_s=t1 - t0, gpu_wait_s=t2 - t1, gpu_draw_s=t3 - t2)

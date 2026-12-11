@@ -546,7 +546,8 @@ def _gpu_mem_end(device, before) -> dict | None:
 def render_direct(plan, workdir: str, warnings: list | None = None, music_path: str | None = None,
                   workers: int | None = None, voice_path: str | None = None, timings=None,
                   progress=None, splat=None, splat_supersample: float = 1.5, photo_device=None,
-                  x264_preset: str | None = None, draw_profile: bool = False) -> str:
+                  x264_preset: str | None = None, draw_profile: bool = False,
+                  draw_slots: int | None = None) -> str:
     """Draw and encode the whole tour; returns <workdir>/out.mp4 (and writes <workdir>/out_hevc.mp4,
     the H.265 copy with the same audio, and <workdir>/out_mls.mp4, the MLS copy without the room
     labels, when the plan asks for them). timings: a tour_worker.timing.Stopwatch (stages
@@ -615,6 +616,8 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
                 from tour_worker.render import frames_gpu
                 if draw_profile:             # per-step GPU times for this render (request draw_profile; slower)
                     frames_gpu._PROFILE_JOB.set()
+                if photo_device is not None:
+                    frames_gpu.set_draw_slots(draw_slots)
                 try:
                     if in_process and workers > 1 and len(tasks) > 1:
                         with ThreadPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
@@ -627,6 +630,10 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
                 finally:
                     sys.setswitchinterval(switch)
                     frames_gpu._PROFILE_JOB.clear()
+                    if photo_device is not None:
+                        if timings is not None:
+                            timings.info["draw_slots"] = frames_gpu.draw_slots()
+                        frames_gpu.set_draw_slots(None)
                     if photo_device is not None:
                         _STATE["shots"].clear()        # the shots' device memory back (next job, other processes)
                         mem = _gpu_mem_end(photo_device, mem0)

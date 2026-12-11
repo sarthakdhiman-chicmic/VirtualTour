@@ -186,6 +186,8 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
         preset = {"x264_preset": request["x264_preset"]} if request.get("x264_preset") else {}
         if request.get("draw_profile"):          # per-step GPU draw times in the timings (photo_draw_parts; slower)
             preset["draw_profile"] = True
+        if request.get("draw_slots"):            # frames drawn on the GPU at once (tuning; default TOUR_GPU_DRAW_SLOTS)
+            preset["draw_slots"] = int(request["draw_slots"])
         out_path = render_direct(plan, workdir, warnings=warnings, music_path=music_path, voice_path=voice_path,
                                  workers=settings.render_workers, timings=sw, progress=chunks_done,
                                  photo_device=dev, **three_d, **preset)
