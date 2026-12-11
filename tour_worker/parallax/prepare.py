@@ -67,6 +67,76 @@ def save_planes(path: str, planes, z: np.ndarray, shape) -> None:
     os.replace(tmp, path)
 
 
+DEPTH_BATCH = max(1, int(os.environ.get("PARALLAX_DEPTH_BATCH", "4") or 4))   # photos per depth call
+PREP_THREADS = max(1, int(os.environ.get("PARALLAX_PREP_THREADS", "8") or 8))  # read / background-fill threads
+
+
+def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> dict:
+    """The per-pixel inputs of every photo: read and shrink (threads), depth in batches (one pipeline call on a
+    list - what transformers asks for instead of "using the pipelines sequentially on GPU"), then each photo's
+    background filled behind its depth edges (threads: OpenCV / numpy let go of the GIL). A photo that fails is
+    a warning; its shots render flat. Returns {"photos", "seconds", "method", and the seconds each step took}."""
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+    from tour_worker.parallax.depthwarp import depth_path, save_depth
+
+    par = plan.output.parallax
+    todo = [(n, depth_path(images, n)) for n in photo_names(plan)]
+    todo = [(n, out) for n, out in todo if not os.path.exists(out)]
+    steps = {"read_s": 0.0, "model_load_s": 0.0, "depth_s": 0.0, "fill_s": 0.0}
+
+    def read(name):
+        im = cv2.imread(os.path.join(images, name), cv2.IMREAD_COLOR)
+        if im is None:
+            raise FileNotFoundError(name)
+        h, w = im.shape[:2]
+        if w > WORK_W:
+            im = cv2.resize(im, (WORK_W, round(WORK_W * h / w)), interpolation=cv2.INTER_AREA)
+        return im
+
+    def drop(name, e):
+        warnings.append(f"enhancement_dropped:{name}:parallax:error_{type(e).__name__}")
+
+    done = 0
+    if todo:
+        t1 = time.time()
+        with ThreadPoolExecutor(max_workers=PREP_THREADS) as pool:
+            futs = [(n, out, pool.submit(read, n)) for n, out in todo]
+            ims = []
+            for n, out, f in futs:
+                try:
+                    ims.append((n, out, f.result()))
+                except Exception as e:  # noqa: BLE001
+                    drop(n, e)
+        steps["read_s"] = time.time() - t1
+        if ims:
+            try:
+                t1 = time.time()
+                depth = get_depth(settings)
+                steps["model_load_s"] = time.time() - t1
+                t1 = time.time()
+                rgbs = [Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)) for _, _, im in ims]
+                res = depth(rgbs, batch_size=DEPTH_BATCH) if len(rgbs) > 1 else [depth(rgbs[0])]
+                invs = [np.array(r["predicted_depth"]).astype(np.float32) for r in res]
+                steps["depth_s"] = time.time() - t1
+            except Exception as e:  # noqa: BLE001 - parallax is an addition: every shot renders flat
+                for n, _, _ in ims:
+                    drop(n, e)
+                ims, invs = [], []
+            t1 = time.time()
+            with ThreadPoolExecutor(max_workers=PREP_THREADS) as pool:
+                futs = [(n, pool.submit(save_depth, out, im, inv, float(par.cap_px))) for (n, out, im), inv in zip(ims, invs)]
+                for n, f in futs:
+                    try:
+                        f.result()
+                        done += 1
+                    except Exception as e:  # noqa: BLE001
+                        drop(n, e)
+            steps["fill_s"] = time.time() - t1
+    return {"photos": done, "seconds": round(time.time() - t0, 1), "method": "depth",
+            **{k: round(v, 1) for k, v in steps.items()}}
+
+
 def prepare(plan, images: str, settings, warnings: list) -> dict:
     """Parallax inputs for every photo the plan draws - per pixel ("depth", the default): its depth and
     background (depthwarp.save_depth); "layers": its planes. Returns {"photos": n prepared, "seconds": s}."""
@@ -76,28 +146,7 @@ def prepare(plan, images: str, settings, warnings: list) -> dict:
     os.makedirs(os.path.join(images, DIRNAME), exist_ok=True)
     t0, done = time.time(), 0
     if getattr(par, "method", "depth") != "layers":
-        from tour_worker.parallax.depthwarp import depth_path, save_depth
-        depth = None
-        for name in photo_names(plan):
-            out = depth_path(images, name)
-            if os.path.exists(out):
-                continue
-            try:
-                im = cv2.imread(os.path.join(images, name), cv2.IMREAD_COLOR)
-                if im is None:
-                    raise FileNotFoundError(name)
-                h, w = im.shape[:2]
-                if w > WORK_W:
-                    im = cv2.resize(im, (WORK_W, round(WORK_W * h / w)), interpolation=cv2.INTER_AREA)
-                if depth is None:
-                    depth = get_depth(settings)
-                rgb = Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB))
-                inv = np.array(depth(rgb)["predicted_depth"]).astype(np.float32)
-                save_depth(out, im, inv, float(par.cap_px))
-                done += 1
-            except Exception as e:  # noqa: BLE001 - parallax is an addition: the photo's shots render flat
-                warnings.append(f"enhancement_dropped:{name}:parallax:error_{type(e).__name__}")
-        return {"photos": done, "seconds": round(time.time() - t0, 1), "method": "depth"}
+        return _prepare_depth(plan, images, settings, warnings, t0)
     from tour_worker.jobs.segment import get_segmenter
     depth = seg = None
     for name in photo_names(plan):
