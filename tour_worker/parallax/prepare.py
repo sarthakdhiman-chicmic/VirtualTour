@@ -71,6 +71,28 @@ DEPTH_BATCH = max(1, int(os.environ.get("PARALLAX_DEPTH_BATCH", "4") or 4))   # 
 PREP_THREADS = max(1, int(os.environ.get("PARALLAX_PREP_THREADS", "8") or 8))  # read / background-fill threads
 
 
+def _depth_all(depth, rgbs: list) -> list:
+    """Inverse depth of every photo, in order. Photos of one size go through the pipeline together (batches of
+    DEPTH_BATCH - a batch can only hold one size); a batch that fails is redone photo by photo, and a photo that
+    still fails is None (its shots render flat)."""
+    out = [None] * len(rgbs)
+    groups: dict = {}
+    for i, im in enumerate(rgbs):
+        groups.setdefault(im.size, []).append(i)
+    for idx in groups.values():
+        try:
+            res = depth([rgbs[i] for i in idx], batch_size=DEPTH_BATCH) if len(idx) > 1 else [depth(rgbs[idx[0]])]
+            for i, r in zip(idx, res):
+                out[i] = np.array(r["predicted_depth"]).astype(np.float32)
+        except Exception:  # noqa: BLE001
+            for i in idx:
+                try:
+                    out[i] = np.array(depth(rgbs[i])["predicted_depth"]).astype(np.float32)
+                except Exception:  # noqa: BLE001
+                    out[i] = None
+    return out
+
+
 def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> dict:
     """The per-pixel inputs of every photo: read and shrink (threads), depth in batches (one pipeline call on a
     list - what transformers asks for instead of "using the pipelines sequentially on GPU"), then each photo's
@@ -116,13 +138,17 @@ def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> di
                 steps["model_load_s"] = time.time() - t1
                 t1 = time.time()
                 rgbs = [Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)) for _, _, im in ims]
-                res = depth(rgbs, batch_size=DEPTH_BATCH) if len(rgbs) > 1 else [depth(rgbs[0])]
-                invs = [np.array(r["predicted_depth"]).astype(np.float32) for r in res]
+                invs = _depth_all(depth, rgbs)
                 steps["depth_s"] = time.time() - t1
             except Exception as e:  # noqa: BLE001 - parallax is an addition: every shot renders flat
                 for n, _, _ in ims:
                     drop(n, e)
                 ims, invs = [], []
+            keep = [(i, v) for i, v in enumerate(invs) if v is not None]
+            for i, v in enumerate(invs):
+                if v is None:
+                    drop(ims[i][0], RuntimeError("depth"))
+            ims, invs = [ims[i] for i, _ in keep], [v for _, v in keep]
             t1 = time.time()
             with ThreadPoolExecutor(max_workers=PREP_THREADS) as pool:
                 futs = [(n, pool.submit(save_depth, out, im, inv, float(par.cap_px))) for (n, out, im), inv in zip(ims, invs)]
