@@ -73,6 +73,14 @@ def _stack_info() -> dict:
             info[name] = __import__(name).__version__
         except Exception:  # noqa: BLE001
             pass
+    ff = shutil.which("ffmpeg")              # the encoders' binary (first on PATH: the venv's bin comes first)
+    if ff:
+        info["ffmpeg"] = os.path.realpath(ff)
+        try:
+            line = subprocess.run([ff, "-version"], capture_output=True, text=True, timeout=5).stdout.splitlines()[:1]
+            info["ffmpeg_version"] = line[0][:120] if line else None
+        except (OSError, subprocess.SubprocessError):
+            pass
     if shutil.which("nvidia-smi"):
         try:
             out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader"],
