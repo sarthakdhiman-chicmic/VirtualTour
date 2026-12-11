@@ -60,13 +60,19 @@ def _stack_info() -> dict:
     thread pools, live Python threads, and the other processes using the GPU (nvidia-smi)."""
     import sys
     import threading
-    info = {"python": sys.version.split()[0], "omp_threads": os.environ.get("OMP_NUM_THREADS"),
+    info = {"python": sys.version.split()[0], "python_exe": sys.executable, "omp_threads": os.environ.get("OMP_NUM_THREADS"),
             "py_threads": threading.active_count()}
     try:
         import torch
-        info.update(torch=torch.__version__, cuda=torch.version.cuda, torch_threads=torch.get_num_threads())
+        info.update(torch=torch.__version__, cuda=torch.version.cuda, torch_threads=torch.get_num_threads(),
+                    torch_file=os.path.dirname(torch.__file__))
     except Exception:  # noqa: BLE001 - informational only
         pass
+    for name in ("numpy", "cv2", "PIL", "scipy", "numba", "transformers"):
+        try:
+            info[name] = __import__(name).__version__
+        except Exception:  # noqa: BLE001
+            pass
     if shutil.which("nvidia-smi"):
         try:
             out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader"],
