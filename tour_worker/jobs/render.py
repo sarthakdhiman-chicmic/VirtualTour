@@ -267,7 +267,7 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             "stills": stills,
             "continuity": {"summary": continuity.summary(cuts), "cuts": cuts},
             "sky": _sky_report(plan, warnings),
-            "motion": _motion_report(plan),
+            "motion": _motion_report(plan, warnings),
             "timings": sw.result(),
             "error": None
         }
@@ -275,16 +275,27 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
         return from_exception(e)
 
 
-def _motion_report(plan) -> list[dict]:
+def _motion_report(plan, warnings: list | None = None) -> list[dict]:
     """Every animated region per shot with its class, effect and the shot's interior / exterior setting
-    (client review item 3): what moves, and under which rule."""
+    (client review item 3): what moves, and under which rule. Trees also carry the px they move on screen
+    (p95, at the output's size) and the floor they had to reach (client review 2026-12-11 item 4), from the
+    render's own tree_motion lines - a tree below it fails the render, so none is listed under it."""
+    on_screen = {}
+    for w in warnings or []:
+        if w.startswith("tree_motion:"):
+            _, shot_id, rid, px, floor = w.split(":")
+            on_screen[(shot_id, rid)] = (float(px[:-2]), float(floor[6:-2]))
     rows = []
     for shot in plan.shots:
         regions = shot.motion_regions or []
+        out = []
+        for r in regions:
+            row = {"id": r.id, "class": r.label, "effect": r.effect, "amplitude_px": r.amplitude_px}
+            if (shot.shot_id, r.id) in on_screen:
+                row["screen_px"], row["floor_px"] = on_screen[(shot.shot_id, r.id)]
+            out.append(row)
         rows.append({"shot_id": shot.shot_id, "room_type": shot.room_type,
-                     "setting": next((r.setting for r in regions if r.setting), None),
-                     "regions": [{"id": r.id, "class": r.label, "effect": r.effect, "amplitude_px": r.amplitude_px}
-                                 for r in regions]})
+                     "setting": next((r.setting for r in regions if r.setting), None), "regions": out})
     return rows
 
 

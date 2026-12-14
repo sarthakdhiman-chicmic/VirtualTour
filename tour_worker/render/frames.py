@@ -21,6 +21,7 @@ from tour_worker.render.camera_path import (KeyframePath, base_window, roll_fit_
 from tour_worker.motion.loader import load_regions
 from tour_worker.motion.region import ROI_PROBE, apply_regions, field_align, grid_scale, probe_box
 from tour_worker.cpus import usable_cpus
+from tour_worker.errors import WorkerError
 from tour_worker.io.images import prepared_scales
 
 def crop_roll_homography(cx, cy, zoom, roll_deg, src_w, src_h, out_w, out_h):
@@ -143,6 +144,17 @@ NEAR_MISS = 0.25                # ... from this share of the floor (1080p: 0.5 p
 BOOST_HEADROOM = 1.1            # a little over the floor (the probe is a sample)
 
 
+# trees (client review 2026-12-11 item 4: "Turkey Trot's trees still measure as still as the house walls"): they must
+# read clearly at 4K - TREE_FLOOR_X x the floor, strengthened up to TREE_BOOST_MAX x; a tree that still falls short
+# fails the render (never dropped), except a mask with no leaves to move (under TREE_NO_LEAVES_PX at 1080p: a trunk, a
+# hedge, a shadow) or a crown under TREE_MIN_LEAF_SHARE of the photo. TOUR_TREE_MOTION_FAIL=0 turns the failure into a drop with a warning.
+TREE_FLOOR_X = 2.5
+TREE_BOOST_MAX = 6.0
+TREE_NO_LEAVES_PX = 0.5
+TREE_MIN_LEAF_SHARE = 0.005     # of the photo: a smaller crown (Turkey Trot's patio speck, 0.2 %) is too small to read, and is dropped
+TREE_FAIL = os.environ.get("TOUR_TREE_MOTION_FAIL", "1").lower() not in ("0", "false", "no", "off")
+
+
 def visible_motion_px(ow: int, oh: int) -> float:
     """The readability floor for this output (reviewed at 1080p; scales with the short side)."""
     return VISIBLE_MOTION_PX * min(ow, oh) / 1080
@@ -241,12 +253,16 @@ class ShotWarp:
         for r in self.regions:
             px = region_motion_px(self, r)
             self.motion_px[r.spec.id] = px
-            floor = visible_motion_px(self.ow, self.oh)
-            # a tree / plant just under the floor is strengthened to it (client review item 12:
-            # "trees don't move" - most of Turkey Trot's trees were dropped at 2.6-3.8 px of a 4 px
-            # floor), up to BOOST_MAX; under NEAR_MISS of the floor it stays still
-            if r.effect in BOOST_EFFECTS and NEAR_MISS * floor <= px < floor and px > 0:
-                k = min(BOOST_MAX, BOOST_HEADROOM * floor / px)
+            tree = r.effect == "canopy_flutter"
+            floor = visible_motion_px(self.ow, self.oh) * (TREE_FLOOR_X if tree else 1.0)
+            # a tree / plant under the floor is strengthened to it (client review item 12 / 2026-12-11 item 4:
+            # "trees don't move" - most of Turkey Trot's trees were dropped at 2.6-3.8 px of a 4 px floor); a
+            # plant under NEAR_MISS of its floor stays still. A tree that cannot be made to move that much is
+            # not dropped: the render fails (below), unless its mask has no leaves to move (trunk, hedge)
+            low = TREE_NO_LEAVES_PX * min(self.ow, self.oh) / 1080 if tree else NEAR_MISS * floor
+            cap = TREE_BOOST_MAX if tree else BOOST_MAX
+            if r.effect in BOOST_EFFECTS and low <= px < floor and px > 0:
+                k = min(cap, BOOST_HEADROOM * floor / px)
                 r.amp *= k
                 px2 = region_motion_px(self, r)
                 if px2 >= floor:
@@ -254,6 +270,13 @@ class ShotWarp:
                     self.motion_px[r.spec.id] = px = px2
                 else:
                     r.amp /= k
+            if tree:
+                self.tree_floor_px = floor
+                if px >= floor:
+                    region_warnings.append(f"tree_motion:{shot.shot_id}:{r.spec.id}:{px:.1f}px:floor_{floor:.1f}px")
+                elif px >= low and TREE_FAIL and float((r.feather > 0).mean()) >= TREE_MIN_LEAF_SHARE:
+                    raise WorkerError("tree_motion_too_faint",
+                                      f"shot {shot.shot_id} tree {r.spec.id} moves {px:.1f} px on screen (needs {floor:.1f} px)")
             # fire lives mostly in its light (2026-10-21): the displacement floor does not apply
             if r.effect == "fire_flicker" or px >= floor:
                 keep.append(r)
