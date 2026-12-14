@@ -79,7 +79,7 @@ class GpuDepthWarp:
         background's own maps (bg px). blur: one sample of a motion-blurred frame (a coarser solve)."""
         torch = _t()
         tick = clk or (lambda name: None)            # per-step times (render/frames_gpu._Clock, draw_profile)
-        kt = (self.K @ (self.T * (self.progress(fr) - 0.5))).astype(np.float32)
+        kt = (self.K @ (self.T * (self.progress(fr)))).astype(np.float32)
         if not np.any(np.abs(kt) > 1e-9):
             return None
         g = GPU_SOLVE_STEP * (BLUR_STEP_FACTOR if blur else 1)

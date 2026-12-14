@@ -163,13 +163,13 @@ class ShotParallax:
                 planes.append(L.Plane(n=self.n[i], c=float(self.c[i]), mask=own, label="", depth=0.0))
             self.T = L.travel_toward(planes, self.K, direction, cap_px * w / WORK_W)
         # a bend that moves no pixel by half a pixel in this shot: drawn as the plain plane (faster)
-        kt = self.K @ (self.T * 0.5)
+        kt = self.K @ self.T
         self.bend = [b if b is not None and self.bend_pad(i, kt) >= BEND_MIN_PX else None
                      for i, b in enumerate(self.bend)]
 
     def homographies(self, fr: float) -> list[np.ndarray]:
         """Each layer's photo px -> moved-view px at fractional frame fr."""
-        t = self.T * (self.progress(fr) - 0.5)
+        t = self.T * (self.progress(fr))
         return [self.K @ (np.eye(3) - np.outer(t, self.n[i]) / self.c[i]) @ self.Kinv for i in range(len(self.c))]
 
     def _bent_maps(self, i: int, crop: np.ndarray, kt: np.ndarray, r0: int, r1: int, c0: int, c1: int,
@@ -232,7 +232,7 @@ class ShotParallax:
         px) over box, or None to keep the layer's stored colours."""
         acc = np.zeros((oh, ow, 3), np.float32)
         crop = self.S @ crop                                    # output px -> layer px
-        kt = self.K @ (self.T * (self.progress(fr) - 0.5))      # the slide in px terms: (Kt)xy, tz
+        kt = self.K @ (self.T * (self.progress(fr)))      # the slide in px terms: (Kt)xy, tz
         out_per_layer = 1.0 / np.sqrt(max(abs(np.linalg.det(crop[:2, :2] / crop[2, 2])), 1e-12))
         for i, H in enumerate(self.homographies(fr)):
             m = np.linalg.inv(H) @ crop

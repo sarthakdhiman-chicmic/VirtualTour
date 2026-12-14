@@ -32,11 +32,21 @@ NEAR_START_R = 1.25       # the near start: the nearest depth within this x the 
 FEATHER = 3               # (solve-grid px) box the photo's edge with the background is softened over
 SOLVE_STEP = 2            # output px between the depth solve's samples
 MAX_W = 3840              # the depth is used at most this wide (a 4K tour's photo can be ~7000 px)
+THIN_FRAC = 0.006         # (of the width) a structure narrower than this is thin: a railing, baluster, mullion, frond
+THIN_MIN_PX = 5           # (WORK_W px) ... at least this wide kernel, so the opening bites on a small photo too
+THIN_DROP = 0.04          # relative inverse-depth drop to the surround that makes it a thin near structure
+LINE_FRAC = 0.12          # a line is long at this share of the width: its depth is made straight (straighten_lines)
+LINE_HALF = 3             # (WORK_W px) the band either side of a line that takes its straight depth
+LINE_STEP = 1             # (WORK_W px) between a line's depth samples
+FAR_SHARE = 0.85          # a background fill's source pixels are at least this x the far side's depth
 FWD_R = 0.35              # (of the width) the radius a forward move's parallax is measured at
 
 
+DEPTH_VERSION = "d3"       # the prepared depth's format (d3: thin structures flattened, long lines straightened, far-side-only background)
+
+
 def depth_path(images: str, name: str) -> str:
-    return os.path.join(images, DIRNAME, name + ".depth.npz")
+    return os.path.join(images, DIRNAME, f"{name}.{DEPTH_VERSION}.depth.npz")
 
 
 def depth_edges(inv: np.ndarray) -> np.ndarray:
@@ -44,6 +54,58 @@ def depth_edges(inv: np.ndarray) -> np.ndarray:
     gx = np.abs(cv2.Sobel(inv, cv2.CV_32F, 1, 0, ksize=3)) / 8
     gy = np.abs(cv2.Sobel(inv, cv2.CV_32F, 0, 1, ksize=3)) / 8
     return (np.maximum(gx, gy) / np.maximum(inv, 1e-6)) > EDGE_JUMP
+
+
+def flatten_thin(z: np.ndarray) -> np.ndarray:
+    """Depth z with its thin near structures given the depth of what surrounds them (client review 2026-12, item 1:
+    railings, balusters, mullions, frame edges and fronds are one piece with the surface they are on). A grey
+    opening of the inverse depth removes every near feature narrower than THIN_FRAC of the width; a pixel it
+    lowers by THIN_DROP or more takes the opened value, so the structure and the gaps between it move alike and
+    nothing doubles or tears. Broad objects (furniture, walls, a tree trunk's mass) are untouched."""
+    h, w = z.shape
+    k = max(THIN_MIN_PX, int(round(THIN_FRAC * w))) | 1
+    inv = (1.0 / np.maximum(z, 1e-6)).astype(np.float32)
+    opened = cv2.morphologyEx(inv, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    thin = (inv - opened) > THIN_DROP * np.maximum(inv, 1e-6)
+    thin = cv2.dilate(thin.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0       # (the structure's antialiased rim)
+    inv = np.where(thin, np.minimum(inv, np.maximum(opened, 1e-6)), inv)
+    return (1.0 / np.maximum(inv, 1e-6)).astype(np.float32)
+
+
+def straighten_lines(img: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """Depth z with the depth along every long straight line of the photo made straight (client review 2026-12,
+    item 1: a line must stay a line under the depth effect). The monocular depth wobbles along a cord, a baluster,
+    a mullion or a wall edge - where it crosses a depth step the line kinks. On a flat surface the inverse depth is
+    linear along a straight line, so the line's samples are fitted by one straight line (a few reweighting steps
+    against the outliers, e.g. where it crosses another surface) and a band of LINE_HALF px either side of the line
+    takes the fitted depth. Only the band moves; the surfaces beside it keep their own."""
+    from tour_worker.render.line_check import detect_refined
+    h, w = z.shape
+    inv = (1.0 / np.maximum(z, 1e-6)).astype(np.float32)
+    out = inv.copy()
+    segs = detect_refined(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), LINE_FRAC * w)         # (each line once, snapped)
+    for x0, y0, x1, y1 in reversed(segs):                      # (the longest last: it wins where lines cross)
+        length = float(np.hypot(x1 - x0, y1 - y0))
+        s = np.arange(0.0, length, LINE_STEP)
+        if len(s) < 8:
+            continue
+        tx, ty = (x1 - x0) / length, (y1 - y0) / length
+        xs, ys = x0 + tx * s, y0 + ty * s
+        v = cv2.remap(inv, xs.astype(np.float32)[None], ys.astype(np.float32)[None], cv2.INTER_LINEAR,
+                      borderMode=cv2.BORDER_REPLICATE)[0]
+        wgt = np.ones_like(v)
+        for _ in range(4):                                          # a straight fit, outliers weighed down
+            a = np.polyfit(s, v, 1, w=wgt)
+            r = np.abs(v - np.polyval(a, s))
+            wgt = 1.0 / (1.0 + (r / max(0.02 * float(np.median(v)), 1e-6)) ** 2)
+        fit = np.polyval(a, s).astype(np.float32)
+        if (fit <= 0).any():
+            continue
+        for d in range(-LINE_HALF, LINE_HALF + 1):
+            px = np.clip(np.round(xs - ty * d).astype(int), 0, w - 1)
+            py = np.clip(np.round(ys + tx * d).astype(int), 0, h - 1)
+            out[py, px] = fit
+    return (1.0 / np.maximum(out, 1e-6)).astype(np.float32)
 
 
 def background(img: np.ndarray, z: np.ndarray, band: int) -> tuple[np.ndarray, np.ndarray]:
@@ -56,7 +118,22 @@ def background(img: np.ndarray, z: np.ndarray, band: int) -> tuple[np.ndarray, n
     near_side &= z < 0.9 * zmax
     strip = cv2.dilate(near_side.astype(np.uint8), np.ones((2 * band + 1,) * 2, np.uint8)) > 0
     strip &= z < 0.9 * zmax                                  # only the near side's pixels are replaced
-    bg = cv2.inpaint(img, strip.astype(np.uint8), 7, cv2.INPAINT_TELEA) if strip.any() else img.copy()
+    if strip.any():
+        # filled only from the far side of the same edge, never with colour of another surface (client review
+        # 2026-12, item 1): each strip pixel takes the colour of the nearest pixel that is outside the strip and
+        # at the far side's depth (>= FAR_SHARE x the farthest depth within the band), smoothed along the strip
+        from scipy import ndimage
+        src = ~strip & (z >= FAR_SHARE * zmax)
+        if src.any():
+            _, (iy, ix) = ndimage.distance_transform_edt(~src, return_indices=True)
+            bg = img.copy()
+            bg[strip] = img[iy[strip], ix[strip]]
+            soft = cv2.GaussianBlur(bg, (0, 0), max(1.0, band / 6))
+            bg[strip] = soft[strip]
+        else:
+            bg = cv2.inpaint(img, strip.astype(np.uint8), 7, cv2.INPAINT_TELEA)
+    else:
+        bg = img.copy()
     bz = np.where(strip, zmax, z).astype(np.float32)
     return bg, bz
 
@@ -72,6 +149,7 @@ def save_depth(path: str, img: np.ndarray, inv_rel: np.ndarray, cap_px: float) -
     z = L.metric_depth(inv_rel).astype(np.float32)
     if z.shape != img.shape[:2]:
         z = cv2.resize(z, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
+    z = straighten_lines(img, flatten_thin(z))
     bg, bz = background(img, z, band_px(cap_px))
     tmp = path + ".tmp.npz"
     np.savez(tmp, z=z, bg=bg, bz=bz, cap=np.array(cap_px, np.float32))
@@ -111,7 +189,7 @@ class ShotDepthWarp:
             one = self.K[0, 0] * float(np.hypot(u[0], u[1])) * dinv + FWD_R * w * abs(float(u[2])) * dinv
             if one > 1e-9:
                 self.T = u * (cap_px * w / WORK_W) / one
-        shift = float(np.abs(self.K @ (self.T * 0.5))[:2].max() * inv.max() + FWD_R * w * abs(self.T[2]) * 0.5 * inv.max())
+        shift = float(np.abs(self.K @ self.T)[:2].max() * inv.max() + FWD_R * w * abs(self.T[2]) * inv.max())
         r = max(1, int(np.ceil(NEAR_START_R * shift)))
         self.inv_near = cv2.dilate(inv, np.ones((2 * r + 1,) * 2, np.float32))
         self._grid = None
@@ -147,7 +225,7 @@ class ShotDepthWarp:
         den = m[2, 0] * gu + m[2, 1] * gv + m[2, 2]
         qx = ((m[0, 0] * gu + m[0, 1] * gv + m[0, 2]) / den).astype(np.float32)
         qy = ((m[1, 0] * gu + m[1, 1] * gv + m[1, 2]) / den).astype(np.float32)
-        kt = (self.K @ (self.T * (self.progress(fr) - 0.5))).astype(np.float32)
+        kt = (self.K @ (self.T * (self.progress(fr)))).astype(np.float32)
         s = np.float32(1.0 / self.s)                             # depth px -> photo px
         up = lambda a: cv2.resize(a, (sw_ * g, sh_ * g), interpolation=cv2.INTER_LINEAR)[:oh, :ow]   # noqa: E731
         if not np.any(np.abs(kt) > 1e-9):

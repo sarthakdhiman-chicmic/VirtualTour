@@ -42,8 +42,10 @@ class PlannerConfig(BaseModel):
     # 1920-wide copy of the photo (16 px approved on the prototype 2026-11-25). 3D shots: their own depth
     parallax: bool = True              # per pixel (option B, user 2026-11-30); parked 2026-11-26 - 11-30 for the layers' tearing
     # 16 (approved on the prototype 2026-11-25) is under 1 % of the frame width: not visible in a render (user
-    # 2026-12-09). 48 = 2.5 %; a request may set its own (options.parallax_cap_px) - confirm on a render
-    parallax_cap_px: float = 48.0
+    # 2026-12-09); 48 smeared the first frame (client review 2026-12, item 1: capped at 32 by default). A move
+    # now starts at the photo's own viewpoint (no displacement) and the near-far disparity grows to this by its
+    # end; a request may set its own (options.parallax_cap_px)
+    parallax_cap_px: float = 32.0
     # set by the planner for the sync (planner.cut_windows): per shot, the earliest cut where its move
     # still moves (None: no limit); not a setting
     cut_windows: list | None = None

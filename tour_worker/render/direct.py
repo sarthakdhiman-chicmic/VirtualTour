@@ -65,6 +65,33 @@ def _trees_vs_walls(sws, warnings) -> None:
                                   f"{row['ratio']}x its static surfaces' {row['static_px']} px (needs {tc.RATIO_MIN}x)")
 
 
+def _lines_stay_straight(sws, warnings) -> None:
+    """Each depth-effect photo shot's long lines on its first, middle and last frame (render/line_check.py; client
+    review 2026-12 item 1): a line_check:shot:lines:bend:first:mid:last line per shot in the warnings (the render
+    job's line report reads them); a line bending more than line_check.BEND_PX fails the render
+    (TOUR_LINE_CHECK_FAIL=0: a warning; TOUR_LINE_CHECK=0: not run)."""
+    from tour_worker.errors import WorkerError
+    from tour_worker.render import line_check as lc
+    if not lc.ENABLED:
+        return
+    for sw in sws:
+        try:
+            r = lc.shot_lines(sw)
+        except Exception as e:  # noqa: BLE001 - a check that cannot run is a warning, not a failed render
+            if warnings is not None:
+                warnings.append(f"line_check_failed:{sw.shot.shot_id}:{type(e).__name__}")
+            continue
+        if r is None:
+            continue
+        per = {f["frame"]: f["bend_px"] for f in r["frames"]}
+        if warnings is not None:
+            warnings.append(f"line_check:{sw.shot.shot_id}:{r['lines']}:{r['bend_px']}px:"
+                            + ":".join(str(per.get(f, "-")) for f in (0, sw.n // 2, sw.n - 1)))
+        if r["bend_px"] > lc.BEND_PX and lc.FAIL:
+            raise WorkerError("line_bend", f"shot {sw.shot.shot_id}: a long line bends {r['bend_px']} px "
+                                           f"(limit {lc.BEND_PX}) under the depth effect ({r['bent']} lines over)")
+
+
 def blur_budget(sws, n: int, mb, warnings: list | None):
     """The plan's motion_blur, adjusted so blur adds at most BLUR_EXTRA_SHARE x n extra draws;
     deterministic (it depends on the plan only), so every render process draws the same frames."""
@@ -591,6 +618,7 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
     sws = [ShotWarp(plan, shot, t["render_frames"], images, warnings)   # validate early; warnings once
            for shot, t in zip(plan.shots, tl) if shot.camera.type not in ("bezier_path", "video_clip")]
     _trees_vs_walls(sws, warnings)
+    _lines_stay_straight(sws, warnings)
     if photo_device is not None and any(hasattr(getattr(sw, "par", None), "homographies") for sw in sws):
         # the rigid-layer parallax drawer (method "layers") has no device version: its tour is drawn on the CPU
         warnings is not None and warnings.append("photo_gpu_unavailable:parallax_layers")

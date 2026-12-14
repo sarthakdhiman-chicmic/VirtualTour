@@ -268,6 +268,7 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             "continuity": {"summary": continuity.summary(cuts), "cuts": cuts},
             "sky": _sky_report(plan, warnings),
             "motion": _motion_report(plan, warnings),
+            "line_check": _line_report(warnings),
             "timings": sw.result(),
             "error": None
         }
@@ -301,6 +302,18 @@ def _motion_report(plan, warnings: list | None = None) -> list[dict]:
             out.append(row)
         rows.append({"shot_id": shot.shot_id, "room_type": shot.room_type,
                      "setting": next((r.setting for r in regions if r.setting), None), "regions": out})
+    return rows
+
+
+def _line_report(warnings: list | None) -> list[dict]:
+    """Per photo shot: its long lines judged and the worst bend (output px at 2160 p) on the first, middle and last
+    frame (render/line_check.py, client review 2026-12 item 1), from the render's own line_check lines."""
+    rows = []
+    for w in warnings or []:
+        if w.startswith("line_check:"):
+            _, shot_id, lines, worst, first, mid, last = w.split(":")
+            rows.append({"shot_id": shot_id, "lines": int(lines), "bend_px": float(worst[:-2]),
+                         "first_px": float(first), "middle_px": float(mid), "last_px": float(last)})
     return rows
 
 
