@@ -149,8 +149,9 @@ BOOST_HEADROOM = 1.1            # a little over the floor (the probe is a sample
 # fails the render (never dropped), except a mask with no leaves to move (under TREE_NO_LEAVES_PX at 1080p: a trunk, a
 # hedge, a shadow) or a crown under TREE_MIN_LEAF_SHARE of the photo. TOUR_TREE_MOTION_FAIL=0 turns the failure into a drop with a warning.
 TREE_FLOOR_X = 2.5
-TREE_BOOST_MAX = 6.0
+TREE_BOOST_MAX = 9.0
 TREE_NO_LEAVES_PX = 0.5
+TREE_HEADROOM = 1.15           # a little over the travel floor (the probe is a sample)
 TREE_MIN_LEAF_SHARE = 0.005     # of the photo: a smaller crown (Turkey Trot's patio speck, 0.2 %) is too small to read, and is dropped
 TREE_FAIL = os.environ.get("TOUR_TREE_MOTION_FAIL", "1").lower() not in ("0", "false", "no", "off")
 
@@ -261,6 +262,7 @@ class ShotWarp:
             # not dropped: the render fails (below), unless its mask has no leaves to move (trunk, hedge)
             low = TREE_NO_LEAVES_PX * min(self.ow, self.oh) / 1080 if tree else NEAR_MISS * floor
             cap = TREE_BOOST_MAX if tree else BOOST_MAX
+            amp0 = r.amp
             if r.effect in BOOST_EFFECTS and low <= px < floor and px > 0:
                 k = min(cap, BOOST_HEADROOM * floor / px)
                 r.amp *= k
@@ -270,15 +272,31 @@ class ShotWarp:
                     self.motion_px[r.spec.id] = px = px2
                 else:
                     r.amp /= k
+            tr = tfloor = 0.0
+            if tree and px >= floor:
+                # ... and its leaves must travel enough between two nearby frames to stand above the walls' residual
+                # (tree_check): the displacement from rest is not what a flow measure sees - a slow sway at 11 px
+                # travels half a pixel a frame
+                from tour_worker.render.tree_check import TRAVEL_PX, tree_travel_px
+                tfloor = TRAVEL_PX * min(self.ow, self.oh) / 2160
+                tr = tree_travel_px(self, r)
+                if 0 < tr < tfloor:
+                    k = min(TREE_BOOST_MAX / max(1.0, r.amp / amp0), TREE_HEADROOM * tfloor / tr)
+                    if k > 1.001:
+                        r.amp *= k
+                        tr = tree_travel_px(self, r)
+                        px = region_motion_px(self, r)
+                        self.motion_px[r.spec.id] = px
             if tree:
                 self.tree_floor_px = floor
-                if px >= floor:
-                    region_warnings.append(f"tree_motion:{shot.shot_id}:{r.spec.id}:{px:.1f}px:floor_{floor:.1f}px")
+                if px >= floor and tr >= tfloor:
+                    region_warnings.append(f"tree_motion:{shot.shot_id}:{r.spec.id}:{px:.1f}px:floor_{floor:.1f}px:travel_{tr:.1f}px")
                 elif px >= low and TREE_FAIL and float((r.feather > 0).mean()) >= TREE_MIN_LEAF_SHARE:
                     raise WorkerError("tree_motion_too_faint",
-                                      f"shot {shot.shot_id} tree {r.spec.id} moves {px:.1f} px on screen (needs {floor:.1f} px)")
+                                      f"shot {shot.shot_id} tree {r.spec.id} moves {px:.1f} px on screen, {tr:.1f} px between frames "
+                                      f"(needs {floor:.1f} and {tfloor:.1f} px)")
             # fire lives mostly in its light (2026-10-21): the displacement floor does not apply
-            if r.effect == "fire_flicker" or px >= floor:
+            if r.effect == "fire_flicker" or (px >= floor and (not tree or tr >= tfloor)):
                 keep.append(r)
             else:
                 region_warnings.append(f"motion_region_dropped:{shot.shot_id}:{r.spec.id}:faint_{px:.1f}px")

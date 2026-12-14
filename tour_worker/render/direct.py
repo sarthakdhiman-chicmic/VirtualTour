@@ -45,6 +45,26 @@ BLUR_EXTRA_SHARE = 0.25
 BLUR_CAPPED_SAMPLES = 3
 
 
+def _trees_vs_walls(sws, warnings) -> None:
+    """Each exterior shot's trees against its static surfaces (render/tree_check.py; client review 2026-12-11 item 4):
+    tree_vs_walls lines in the warnings (the render job's motion report reads them); a tree under RATIO_MIN x the walls
+    fails the render (TOUR_TREE_MOTION_FAIL=0: a warning)."""
+    from tour_worker.errors import WorkerError
+    from tour_worker.render import frames as fr
+    from tour_worker.render import tree_check as tc
+    for sw in sws:
+        trees = [r for r in sw.regions if r.effect == "canopy_flutter"]
+        if not trees:
+            continue
+        for row in tc.tree_vs_static(sw, trees):
+            if warnings is not None:
+                warnings.append(f"tree_vs_walls:{sw.shot.shot_id}:{row['id']}:{row['tree_px']}px:{row['static_px']}px:{row['ratio']}x")
+            if row["ratio"] < tc.RATIO_MIN and fr.TREE_FAIL:
+                raise WorkerError("tree_motion_not_above_walls",
+                                  f"shot {sw.shot.shot_id} tree {row['id']} travels {row['tree_px']} px between frames, "
+                                  f"{row['ratio']}x its static surfaces' {row['static_px']} px (needs {tc.RATIO_MIN}x)")
+
+
 def blur_budget(sws, n: int, mb, warnings: list | None):
     """The plan's motion_blur, adjusted so blur adds at most BLUR_EXTRA_SHARE x n extra draws;
     deterministic (it depends on the plan only), so every render process draws the same frames."""
@@ -570,6 +590,7 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
         splat.stage_s.clear()
     sws = [ShotWarp(plan, shot, t["render_frames"], images, warnings)   # validate early; warnings once
            for shot, t in zip(plan.shots, tl) if shot.camera.type not in ("bezier_path", "video_clip")]
+    _trees_vs_walls(sws, warnings)
     if photo_device is not None and any(hasattr(getattr(sw, "par", None), "homographies") for sw in sws):
         # the rigid-layer parallax drawer (method "layers") has no device version: its tour is drawn on the CPU
         warnings is not None and warnings.append("photo_gpu_unavailable:parallax_layers")

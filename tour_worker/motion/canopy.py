@@ -15,7 +15,7 @@ from tour_worker.motion.xp import ns
 
 from tour_worker.motion.masks import big_parts, crop_box, guard, leafiness
 
-SWAY_HZ = 0.22              # trees: the crown's sway (the plan's freq_hz drives the leaf shimmer)
+SWAY_HZ = 0.5              # trees: the crown's sway (the plan's freq_hz drives the leaf shimmer)
 LEAF_SHIMMER = 0.03         # leaves turning in the wind: +-3% light at leaf-cluster scale
 LEAN = 0.35                 # a gust leans a tree downwind by this share of its sway
 
