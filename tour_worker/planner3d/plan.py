@@ -695,6 +695,11 @@ def plan_tour_3d(model, scene: dict, rooms: list[dict], listing_id: str, cfg: Pl
                 mv, w = mover.flight("through", dst, r, start0, end0, pace, handle, None if dry else prev, earlier0,
                                      aim=aim, piece=piece, end_room=dst, geometry_only=dry, start_room=room,
                                      look_fixed_s=entry["s"] + THROUGH_AFTER_LEAD[1] + 1.0, min_s=lead_s)
+            if mv is None:                       # a doorway with a bend past it: look the way it travels
+                mv, w3 = mover.flight("through", dst, r, start0, end0, pace, handle, None if dry else prev, earlier0,
+                                      aim=aim, piece=piece, end_room=dst, geometry_only=dry, start_room=room,
+                                      min_s=lead_s, look_along=True)
+                w = w + w3
             if mv is None and not dry and any("endframed" in x for x in w):
                 # every end still in the door's frame (a deep door passage): it walks on further in
                 end1 = (entry["s"] + THROUGH_AFTER_LEAD[1], entry["s"] + THROUGH_AFTER_LEAD[1] + THROUGH_END_DEEPER)

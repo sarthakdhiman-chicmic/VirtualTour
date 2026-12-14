@@ -193,6 +193,7 @@ FLIGHT_PACE = (0.25, 0.45)    # m/s: a leg flies at the previous shot's pace, wi
 # 2026-11-27, green house study); the room's next shot shows the room
 THROUGH_PACE = 0.22           # m/s: the 3D band's walk (0.18 left joined room changes 2-3 s long each, 2026-11-27)
 THROUGH_S_MAX = 12.0          # s a through flight may last at THROUGH_PACE (a longer way there: the band trims its start); client review 2026-12-11 item 9: 12 s at most
+LOOK_ALONG_SIGMA = 0.9        # m of the route its heading is smoothed over (look_along flights through a bent doorway)
 THROUGH_TURN_DPS = 3.0        # deg/s its turn onto the room may reach
 # the flight through a door is the room's opening shot - one move: under the doorway, on into the
 # room and onto what it holds, never cut to another angle of the room just past the door (user
@@ -2230,7 +2231,8 @@ class RoomMoves:
                pace: float, extra_s: float = 0.0, prev=None, earlier=(), aim=None, piece=None,
                end_room: str | None = None, matched: bool = False,
                look_max_s: float | None = None, geometry_only: bool = False,
-               start_room: str | None = None, look_fixed_s: float | None = None, min_s: float = 0.0) -> tuple[Move | None, list[str]]:
+               start_room: str | None = None, look_fixed_s: float | None = None, min_s: float = 0.0,
+               look_along: bool = False) -> tuple[Move | None, list[str]]:
         """One leg of a room change along the walking route: it starts between start[0] and start[1]
         m along the route and ends between end[0] and end[1] m, at `pace` m/s (FLIGHT_S long, never
         under 3 s), looking ahead along the route - and, given `aim` (a through flight into the next
@@ -2240,7 +2242,9 @@ class RoomMoves:
         left - never across the house from it, user 2026-11-26). extra_s: the cut handle its path is planned longer by. look_max_s: the look ahead
         stops there (an exit / a walk keeps looking at the door it heads for, not round the bend past
         it); a through flight turns onto `aim` only as far as the turn limit allows. geometry_only:
-        a dry run (no render checks, nothing recorded) - its best candidate by score. Returns the move
+        a dry run (no render checks, nothing recorded) - its best candidate by score. look_along: the view
+        points the way it is travelling (a doorway with walls either side of a bend in the route: looking at a
+        point round the bend puts a jamb at the lens - green house study 2026-12-14). Returns the move
         (why.dur_s: its length) or None with why."""
         sp = self.space
         self.turn_budget, self.move_budget = MAX_TURN_DPS * PRE_SYNC_SHARE["room"], MAX_MOVE_MPS * PRE_SYNC_SHARE["room"]
@@ -2290,14 +2294,23 @@ class RoomMoves:
                     path = resample(smooth(sp, seg, rmin), SAMPLES)
                     d = self._along(path)
                     s_look = s_[-1] if look_max_s is None else min(s_[-1], look_max_s)
-                    if look_fixed_s is not None:
+                    if look_along:
+                        # the heading of travel, smoothed over LOOK_ALONG_SIGMA m of it (a bend in the route
+                        # turns the view slowly, within the turn limit; the cover test samples it)
+                        from scipy.ndimage import gaussian_filter1d
+                        tan = np.gradient(path, axis=0)
+                        tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-9)
+                        tan = gaussian_filter1d(tan, LOOK_ALONG_SIGMA / max(float(d[-1]) / (len(d) - 1), 1e-6), axis=0, mode="nearest")
+                        tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-9)
+                        look = path + EXIT_AHEAD * tan
+                    elif look_fixed_s is not None:
                         # one point to look at, beyond where it is going: the view turns as the eye
                         # moves, slowly - never swinging round a bend in the route
                         look = np.repeat(_route_point(poly, s_, look_fixed_s)[None], len(d), 0)
                     else:
                         look = np.array([_route_point(poly, s_, min(s_[ks] + x + EXIT_AHEAD, s_look)) for x in d])
                     close = np.linalg.norm(look - path, axis=1) < 1.0     # the route ends at the eye: straight on
-                    if close.any() and look_max_s is None and look_fixed_s is None:
+                    if close.any() and look_max_s is None and look_fixed_s is None and not look_along:
                         look[close] = [_route_point(poly, s_, s_[ks] + x + EXIT_AHEAD) for x in d[close]]
                     tgt = np.c_[look, np.full(SAMPLES, EYE - LOOK_DROP)]
                     if float(np.min(np.linalg.norm(look - path, axis=1))) < 0.8:   # the route ends at the eye
@@ -2347,10 +2360,15 @@ class RoomMoves:
                                                    "matched": matched, "core_end": core})
                     if turn is None:
                         turn, move = trial_speeds(path, tgt, dur + extra_s, EYE, "linear" if self.continuous else "ease_in_out")
-                    if turn > self.turn_budget or move > self.move_budget:
+                    if look_along:
+                        # the whole route is not played: to_pace trims its start to the 3D pace, and _check
+                        # judges the speed of what is left (the view turns with every bend of the route)
+                        m.why.pop("turn_dps", None)
+                    elif turn > self.turn_budget or move > self.move_budget:
                         st["speed"] += 1
                         continue
-                    m.why.update(turn_dps=round(turn, 1), move_mps=round(move, 2))
+                    else:
+                        m.why.update(turn_dps=round(turn, 1), move_mps=round(move, 2))
                     if self.moves_enough(m, dur):
                         cands.append(m)
                         if geometry_only:            # a dry run only asks whether one exists
@@ -2386,6 +2404,10 @@ class RoomMoves:
                 cost = self.cut_cost(m)
                 if cost > 0:
                     m.score -= cost
+            if look_along:               # only where its cut from the shot before holds: a broken cut is a QA failure
+                cands = [c for c in cands if c.why.get("cut", {}).get("cost", 0.0) <= 0]
+                if not cands:
+                    return None, [f"{kind}_cut_broken:{room}"]
         # _check's speed test takes one length: the longest leg's (each passed its own above); the
         # flight's own render budget
         self._budget = {"kinds": {}, "left": FLIGHT_CHECKS}
@@ -2397,6 +2419,7 @@ class RoomMoves:
         if best is None:
             why = "speed" if least is None else (f"endframed{least.why['end_framed']}" if "end_framed" in least.why
                                                  else f"near{least.why['near_lens']}" if "near_lens" in least.why
+                                                 else f"nearlens{least.why['near_lens_close']}" if "near_lens_close" in least.why
                                                  else f"edge{least.why['edge_cover']}" if "edge_cover" in least.why
                                                  else f"void{least.why['void']}" if least.why.get("void", 0) > VOID_MAX
                                                  else f"occ{round(least.occ, 2)}")
