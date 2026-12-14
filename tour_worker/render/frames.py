@@ -209,6 +209,9 @@ class ShotWarp:
         self.src = cv2.imread(os.path.join(images, shot.image_uri.split("/")[-1]), cv2.IMREAD_COLOR)
         if self.src is None:
             raise RuntimeError(f"prewarp: cannot read the image for shot {shot.shot_id}")
+        if getattr(shot, "look", None):            # the tour's one look: matched to the hero photo (planner/look.py)
+            from tour_worker.planner.look import apply_look
+            self.src = apply_look(self.src, shot.look.model_dump())
         sh, sw = self.src.shape[:2]
         pw, ph = shot.source.width, shot.source.height
         if (sw, sh) != (pw, ph):

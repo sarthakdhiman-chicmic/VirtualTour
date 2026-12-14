@@ -71,7 +71,8 @@ def test_plans_a_tour_and_validates_it_with_the_renderers_checks():
 
 
 def test_same_plan_as_scoring_and_planner_called_directly():
-    """The job adds nothing of its own to the plan: the backend's former call, reproduced."""
+    """The job adds nothing of its own to the plan but the tour's one look (planner/look.py, each shot's `look`
+    and the plan hash over it): the backend's former call, reproduced."""
     from tour_worker.planner.config import PlannerConfig
     from tour_worker.planner.planner import build_shot_plan
     from tour_worker.scoring.pipeline import score_photos
@@ -81,7 +82,11 @@ def test_same_plan_as_scoring_and_planner_called_directly():
     direct = build_shot_plan(score_photos(inputs), "L1", assets, cfg=cfg).model_dump(mode="json")
     res = run_job(_request(options={"output_width": 1080, "output_height": 1920, "max_total_s": 60}),
                   storage=FakeStorage())
-    assert res["plan"] == direct
+    from tour_worker.contract.plan import compute_plan_hash
+    got = {**res["plan"], "shots": [{k: v for k, v in sh.items() if k != "look"} for sh in res["plan"]["shots"]],
+           "provenance": direct["provenance"]}
+    assert got == direct
+    assert res["plan_hash"] == res["plan"]["provenance"]["plan_hash"] == compute_plan_hash(res["plan"])
 
 
 def test_a_file_size_limit_reaches_the_plan_and_is_absent_otherwise():

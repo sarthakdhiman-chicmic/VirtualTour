@@ -200,6 +200,13 @@ class MotionRegion(BaseModel):
     setting: Optional[str] = None     # "interior" | "exterior": the shot's motion setting (render report)
     model_config = ConfigDict(extra='ignore')
 
+class Look(BaseModel):
+    """The tour's one look (planner/look.py): this photo's per-channel gain (B, G, R) and exposure, in linear
+    light, that match it to the tour's hero photo. None on a shot: as shot."""
+    gain: List[float] = Field(min_length=3, max_length=3)
+    exposure: float = 1.0
+    model_config = ConfigDict(extra='ignore')
+
 class Shot(BaseModel):
     shot_id: str
     order: int
@@ -218,6 +225,7 @@ class Shot(BaseModel):
     caption_at_s: Optional[float] = None  # s into the shot it comes in (a walk through a door: as it enters the room)
     staged: bool = False              # the photo is virtually staged: the disclosure label is drawn
     enlargement: Optional[float] = None   # output px per source px at the tightest frame (information only)
+    look: Optional[Look] = None           # colour / exposure matched to the hero photo (planner/look.py)
     cut_reason: Optional[str] = None      # a direction reversal into this shot is allowed, and why (render/continuity.py)
     model_config = ConfigDict(extra='ignore')
 

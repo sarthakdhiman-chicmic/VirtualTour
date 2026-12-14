@@ -39,10 +39,31 @@ from tour_worker.scoring.rooms import tier_for
 from tour_worker.timing import Stopwatch
 
 
+def _tour_looks(plan_dict: dict, stats: dict, tiers: dict, warnings: list) -> None:
+    """One look per tour (planner/look.py): each interior photo matched to the hero's colour and exposure, on its
+    shots; the plan hash is taken again over the plan with them."""
+    from tour_worker.contract.plan import compute_plan_hash
+    from tour_worker.planner.look import build_looks
+    interiors = {p for p, t in tiers.items() if t != "exterior"}
+    shots = plan_dict.get("shots") or []
+    hero = next((s["asset_id"] for s in shots if s.get("role") == "hero" and s["asset_id"] in interiors
+                 and tiers.get(s["asset_id"]) == "living_room"), None) \
+        or next((s["asset_id"] for s in shots if s.get("role") == "hero" and s["asset_id"] in interiors), None)
+    if hero is None:
+        return
+    looks = build_looks(stats, hero, {s["asset_id"] for s in shots} & interiors, warnings)
+    if not looks:
+        return
+    for s in shots:
+        if s["asset_id"] in looks:
+            s["look"] = looks[s["asset_id"]]
+    plan_dict["provenance"]["plan_hash"] = compute_plan_hash(plan_dict)
+
+
 def _fetch_photos(req: TourPlanRequest, storage, workdir: str):
-    """(scoring inputs, assets, warnings, twilight photo ids). assets: photo_id -> {uri, width, height}, the planner's
+    """(scoring inputs, assets, warnings, twilight photo ids, look stats by photo). assets: photo_id -> {uri, width, height}, the planner's
     asset map (width / height as OpenCV decodes the photo, EXIF orientation applied)."""
-    inputs, assets, warnings, dusk = [], {}, [], set()
+    inputs, assets, warnings, dusk, stats = [], {}, [], set(), {}
     from tour_worker.io.images import prefetch     # all at once (one at a time: 34 s for the 8K listing)
     prefetch(storage, [(req.image_urls.get(p.uri, p.uri), os.path.join(workdir, f"photo_{i:03d}"))
                        for i, p in enumerate(req.photos)])
@@ -63,8 +84,11 @@ def _fetch_photos(req: TourPlanRequest, storage, workdir: str):
         inputs.append((photo.photo_id, data, photo.room_type))
         if tier_for(photo.room_type) == "exterior" and is_dusk(img):   # daylight <-> twilight: a fade
             dusk.add(photo.photo_id)
+        if tier_for(photo.room_type) != "exterior":
+            from tour_worker.planner.look import measure
+            stats[photo.photo_id] = measure(img)
         assets[photo.photo_id] = {"uri": photo.uri, "width": img.shape[1], "height": img.shape[0]}
-    return inputs, assets, warnings, frozenset(dusk)
+    return inputs, assets, warnings, frozenset(dusk), stats
 
 
 def _branding(raw: dict | None) -> dict | None:
@@ -223,7 +247,7 @@ def run_plan(request: dict, storage, workdir: str) -> dict:
         if out.get("status") == "completed" or not req.photos:
             return out
         fallback = [f"scene_fallback:{out['error']['code']}"]   # the photos instead
-    inputs, assets, warnings, dusk = _fetch_photos(req, storage, workdir)
+    inputs, assets, warnings, dusk, stats = _fetch_photos(req, storage, workdir)
     warnings = fallback + warnings
     if req.scenes:                                 # SOW IN-04: untyped photos named from what they show
         from tour_worker.scoring.autoroom import fill_room_types
@@ -260,11 +284,15 @@ def run_plan(request: dict, storage, workdir: str) -> dict:
 
     sw.lap("planning")
     plan_dict = plan.model_dump(mode="json")
+    tiers = {p.photo_id: tier_for(p.room_type) for p in req.photos}
+    for pid, _data, rtype in inputs:               # types the scenes named
+        tiers[pid] = tier_for(rtype)
+    _tour_looks(plan_dict, stats, tiers, warnings)
     try:
         parse_plan(plan_dict)                      # the renderer's own validator
     except ValueError as e:
         return plan_failure(e)
 
-    return {"status": "completed", "plan": plan_dict, "plan_hash": plan.provenance.plan_hash,
+    return {"status": "completed", "plan": plan_dict, "plan_hash": plan_dict["provenance"]["plan_hash"],
             "scoring": _scoring_summary(report), "warnings": warnings, "gallery": _gallery(report, req),
             "music_licence": _licence(req, plan), "seconds": round(time.time() - t0, 2), "timings": sw.result()}
