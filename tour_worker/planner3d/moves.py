@@ -141,6 +141,11 @@ NEAR_ANY_MAX = 0.25           # ... over this share of the frame, at any of NEAR
                               # (0.15 tried 2026-11-26 for item 17: the Home Scan skipped three rooms)
 NEAR_ANY_MAX_THROUGH = 0.25   # a flight through a door passes its frame
 NEAR_ANY_POSES = 3            # (5 until 2026-11-26: renders per candidate, the planning time)
+# client review 2026-12-11 item 8: nothing within about 0.6 m of the lens covers more than 10% of the frame, door
+# flights included; glass, mirrors and sparsely captured surfaces count (a pixel they hide by NEAR_LENS_THR counts)
+NEAR_LENS_M, NEAR_LENS_MAX, NEAR_LENS_THR, NEAR_LENS_POSES = 0.6, 0.10, 0.3, 5
+NEAR_LENS_POSES_DOOR = 21     # a flight through a door crosses its frame in a fraction of a second: sampled finely (green house
+                              # 2026-12-14: 5 poses missed a doorway that covered 55% of the frame between two of them)
 VOID_MAX = 0.12              # at most this share of a view may be what the scan never captured
 CEIL_PITCH = 0.0             # deg the aim drops when the scan has no ceiling (its black band stays out)
 ANCHOR_HALF = 0.8           # m: the working area a push / pull must show whole
@@ -3299,18 +3304,18 @@ class RoomMoves:
                 worst = max(worst, math.degrees(elev - need))
         return worst
 
-    def _occ_call(self, what: str, eye, tgt, piece, near: float, region: str):
+    def _occ_call(self, what: str, eye, tgt, piece, near: float, region: str, thr: float = 0.5):
         """occ.cover / occ.void through a cache keyed by the pose (eye and target to OCC_CACHE_M), the
         near distance, the region and the framed piece: a pose rendered once is never rendered again
         (reversed twins and near-duplicate candidates share poses - the Home Scan's primary bedroom
         spent its whole budget on them, 2026-11-26). Counts the renders made (_occ_renders)."""
         q = lambda a: tuple(int(round(float(x) / OCC_CACHE_M)) for x in np.ravel(a)[:3])   # noqa: E731
-        key = (what, q(eye), q(tgt), id(piece) if piece is not None else None, round(near, 3), region)
+        key = (what, q(eye), q(tgt), id(piece) if piece is not None else None, round(near, 3), region, thr)
         cache = self.__dict__.setdefault("_occ_cache", {})
         if key not in cache:
             self._occ_renders = self.__dict__.get("_occ_renders", 0) + 1
             cache[key] = (self.occ.void(eye, tgt, HFOV, top=True) if what == "void"
-                          else self.occ.cover(eye, tgt, HFOV, piece, near, region=region))
+                          else self.occ.cover(eye, tgt, HFOV, piece, near, region=region, thr=thr))
         return cache[key]
 
     def _void(self, m: Move) -> float:
@@ -3391,6 +3396,13 @@ class RoomMoves:
                 near = self._occ_call("cover", e3[k], m.tgt[k], None, r_near, "full")
                 if near > (NEAR_ANY_MAX_THROUGH if m.kind in ("through", "loop", "bridge") else NEAR_ANY_MAX):
                     m.why["near_lens"] = round(near, 3)
+                    return 1.0
+            # item 8: within NEAR_LENS_M, over NEAR_LENS_MAX of the frame, hazy surfaces counted - every kind
+            n_pose = NEAR_LENS_POSES_DOOR if m.kind in ("through", "loop", "bridge", "link", "enter") else NEAR_LENS_POSES
+            for k in np.unique(np.linspace(0, len(e3) - 1, n_pose).astype(int)):
+                near = self._occ_call("cover", e3[k], m.tgt[k], None, NEAR_LENS_M, "full", NEAR_LENS_THR)
+                if near > NEAR_LENS_MAX:
+                    m.why["near_lens_close"] = round(near, 3)
                     return 1.0
             # a walk-in ends in the room, clear of the door it came through (user 2026-11-30: the green
             # house study's walk-in ended inside its deep door passage, a jamb either side of the frame)

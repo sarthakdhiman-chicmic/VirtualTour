@@ -98,9 +98,12 @@ class Occlusion:
         hit = self._tree.query_ball_point(np.asarray(eye, np.float64)[:3], near * 1.0001, workers=-1)
         return self._keep[np.sort(np.asarray(hit, np.int64))]
 
-    def cover(self, eye, target, hfov: float, piece=None, near: float = 2.0, region: str = "centre") -> float:
+    def cover(self, eye, target, hfov: float, piece=None, near: float = 2.0, region: str = "centre",
+              thr: float = 0.5) -> float:
         """eye, target: planner points (z above the floor). region: "centre" (the subject's part of
-        the frame) or "full" (a door frame at the edge counts too)."""
+        the frame) or "full" (a door frame at the edge counts too). thr: a pixel counts when the near
+        splats hide at least this much of it (0.5; lower counts hazier, sparser surfaces - glass, a mirror,
+        a badly captured wall - too)."""
         from tour_worker.render.splat_cpu import CpuSplatRenderer
         idx = self._near(eye, near)
         L = self.space.local[idx]
@@ -121,9 +124,9 @@ class Occlusion:
                 self._gpu, self.backend = None, "cpu"
         if img is not None:
             if region == "full":
-                return float((img.mean(2) > 0.5).mean())
+                return float((img.mean(2) > thr).mean())
             mid = img[int(CENTRE_Y[0] * H):int(CENTRE_Y[1] * H), int(CENTRE_X[0] * W):int(CENTRE_X[1] * W)]
-            return float((mid.mean(2) > 0.5).mean())
+            return float((mid.mean(2) > thr).mean())
         m = self.model
         sh = np.zeros((len(sel), 1, 3), np.float32)
         sh[:, 0] = _WHITE
@@ -131,9 +134,9 @@ class Occlusion:
         e, t = self.space.to_scene(eye), self.space.to_scene(target)
         img = CpuSplatRenderer(sub).render(look_at(e, t, up=self.space.up_scene), intrinsics(hfov, W, H), W, H)
         if region == "full":
-            return float((img.mean(2) > 0.5).mean())
+            return float((img.mean(2) > thr).mean())
         mid = img[int(CENTRE_Y[0] * H):int(CENTRE_Y[1] * H), int(CENTRE_X[0] * W):int(CENTRE_X[1] * W)]
-        return float((mid.mean(2) > 0.5).mean())
+        return float((mid.mean(2) > thr).mean())
 
     def void(self, eye, target, hfov: float, top: bool = False):
         """Share of the view the scan never captured (it renders as the empty black background): an
