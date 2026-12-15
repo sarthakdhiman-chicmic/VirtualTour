@@ -45,6 +45,31 @@ BLUR_EXTRA_SHARE = 0.25
 BLUR_CAPPED_SAMPLES = 3
 
 
+def _per_shot(items, fn):
+    """fn(item) for every item, a thread each (up to the usable CPUs): the results in item order, the first
+    failure (in item order) raised after all have finished. A shot's setup and checks are independent of the
+    others' and spend their time in OpenCV / numpy (GIL released), so 16 shots take about one shot's time on
+    16 CPUs instead of 16 times it (render time, client review 2026-12 item 14)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from tour_worker.cpus import usable_cpus
+    items = list(items)
+    if len(items) <= 1:
+        return [fn(i) for i in items]
+    out, err = [None] * len(items), [None] * len(items)
+
+    def one(k):
+        try:
+            out[k] = fn(items[k])
+        except BaseException as e:  # noqa: BLE001 - re-raised below, in shot order
+            err[k] = e
+    with ThreadPoolExecutor(max_workers=max(1, min(len(items), usable_cpus()))) as pool:
+        list(pool.map(one, range(len(items))))
+    for e in err:
+        if e is not None:
+            raise e
+    return out
+
+
 def _trees_vs_walls(sws, warnings) -> None:
     """Each exterior shot's trees against its static surfaces (render/tree_check.py; client review 2026-12-11 item 4):
     tree_vs_walls lines in the warnings (the render job's motion report reads them); a tree under RATIO_MIN x the walls
@@ -52,11 +77,11 @@ def _trees_vs_walls(sws, warnings) -> None:
     from tour_worker.errors import WorkerError
     from tour_worker.render import frames as fr
     from tour_worker.render import tree_check as tc
-    for sw in sws:
+    def check(sw):
         trees = [r for r in sw.regions if r.effect == "canopy_flutter"]
-        if not trees:
-            continue
-        for row in tc.tree_vs_static(sw, trees):
+        return [] if not trees else [(sw, row) for row in tc.tree_vs_static(sw, trees)]
+    for rows in _per_shot(sws, check):
+        for sw, row in rows:
             if warnings is not None:
                 warnings.append(f"tree_vs_walls:{sw.shot.shot_id}:{row['id']}:{row['tree_px']}px:{row['static_px']}px:{row['ratio']}x")
             if row["ratio"] < tc.RATIO_MIN and fr.TREE_FAIL:
@@ -74,10 +99,13 @@ def _lines_stay_straight(sws, warnings) -> None:
     from tour_worker.render import line_check as lc
     if not lc.ENABLED:
         return
-    for sw in sws:
+    def check(sw):
         try:
-            r = lc.shot_lines(sw)
+            return sw, lc.shot_lines(sw), None
         except Exception as e:  # noqa: BLE001 - a check that cannot run is a warning, not a failed render
+            return sw, None, e
+    for sw, r, e in _per_shot(sws, check):
+        if e is not None:
             if warnings is not None:
                 warnings.append(f"line_check_failed:{sw.shot.shot_id}:{type(e).__name__}")
             continue
@@ -615,10 +643,20 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
         raise WorkerError("scene_render_failed", "a 3D plan needs its scene renderer")
     if getattr(splat, "stage_s", None) is not None:    # the renderer is cached across jobs: this job's stages only
         splat.stage_s.clear()
-    sws = [ShotWarp(plan, shot, t["render_frames"], images, warnings)   # validate early; warnings once
-           for shot, t in zip(plan.shots, tl) if shot.camera.type not in ("bezier_path", "video_clip")]
-    _trees_vs_walls(sws, warnings)
-    _lines_stay_straight(sws, warnings)
+    with stage("shot_setup"):                  # every photo loaded, looked, its depth and masks read
+        def setup(job):
+            shot, t = job
+            own: list = []                     # (a shot's warnings are merged in shot order below)
+            return ShotWarp(plan, shot, t["render_frames"], images, own), own
+        built = _per_shot([(shot, t) for shot, t in zip(plan.shots, tl)
+                           if shot.camera.type not in ("bezier_path", "video_clip")], setup)
+        sws = [b[0] for b in built]            # validate early; warnings once
+        if warnings is not None:
+            for b in built:
+                warnings.extend(b[1])
+    with stage("shot_checks"):                 # trees against walls, lines first/middle/last frame
+        _trees_vs_walls(sws, warnings)
+        _lines_stay_straight(sws, warnings)
     if photo_device is not None and any(hasattr(getattr(sw, "par", None), "homographies") for sw in sws):
         # the rigid-layer parallax drawer (method "layers") has no device version: its tour is drawn on the CPU
         warnings is not None and warnings.append("photo_gpu_unavailable:parallax_layers")
