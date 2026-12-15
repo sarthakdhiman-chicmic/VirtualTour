@@ -21,11 +21,15 @@ displaced by -T/2 and ended at +T/2; it passed through zero only mid-shot.
   robust affine fit of depth along it (`straighten_lines`).
 - **Fill from the far side only.** The revealed strip takes the colour of the nearest pixel outside it that is at
   >= 85% of the far depth (Telea inpaint only when there is none).
-- **Check.** `render/line_check.py` measures long lines on the first, middle and last frame of every depth-effect
-  shot: each sampled point moves by its own depth, a straight line is fitted, bend = largest deviation (output
-  px at 2160 p). A line bending over `TOUR_LINE_BEND_PX` (**6.0**, about a baluster / mullion width at 4K) fails
-  the render (`line_bend`); `TOUR_LINE_CHECK_FAIL=0` makes it a warning, `TOUR_LINE_CHECK=0` turns it off. The
-  render result carries a per-shot `line_check` report (lines, bend, first / middle / last).
+- **Check, and what a bent line does (revised 2026-12-15).** `render/line_check.py` measures long lines on the first,
+  middle and last frame of every depth-effect shot: each sampled point moves by its own depth, a straight line is
+  fitted, bend = largest deviation (output px at 2160 p). Over `TOUR_LINE_BEND_PX` (**6.0**, about a baluster /
+  mullion width at 4K) the shot is **not drawn that way**: its depth travel is eased to 75%, 50%, 25% of the cap in
+  turn, and if no step is clean it is drawn flat (a flat shot is one camera transform: nothing can bend). The tour
+  does not fail for it - the first pod render (2026-12-15) measured 9.4 px on a Turkey Trot kitchen (2 lines over) and a
+  hard fail on a heuristic limit would fail tours at random. The render result's `line_check` report lists every
+  shot (lines, bend, first / middle / last) and, for an eased or flat one, `action`, `cap_px`, `was_bend_px`.
+  `TOUR_LINE_CHECK_FAIL=0`: reported only; `TOUR_LINE_CHECK=0`: not run.
 
 ## Consequences
 

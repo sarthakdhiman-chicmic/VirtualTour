@@ -26,6 +26,10 @@ client-facing render showed trees too strong, and neighbouring objects (railing 
 - **Intensity.** The trees' floor is 1.5x the visible floor (6 px at 4K, was 2.5x = 10 px) and a tree is eased to
   3x it (12 px at 4K; planned amplitudes had reached 22-34 px), never below its travel floor (3 px between frames
   4 apart, which at 0.5 Hz needs about 11 px). Boosts stay capped at 9x. These numbers are ours, not the client's.
+- **Slow trees are kept.** A tree that sways at its floor but whose leaves travel under 3 px between frames (a tree
+  beside solid objects: the guard widens with the amplitude, so more amplitude gives no more travel - Turkey Trot s13,
+  8K listing s13) is kept, with `tree_motion_slow:<shot>:<tree>:travel_..` in the warnings, instead of failing the
+  tour. A tree that cannot reach even its on-screen floor still fails (`tree_motion_too_faint`).
 - **Walls ratio.** `tree_vs_walls` is still measured and reported per tree. It fails the render only with
   `TOUR_TREE_WALLS_FAIL=1` (default off): the ratio depends on the depth effect's own motion in the walls, and
   chasing it made trees too strong.

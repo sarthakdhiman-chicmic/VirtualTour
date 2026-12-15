@@ -94,34 +94,55 @@ def _trees_vs_walls(sws, warnings) -> None:
                                   f"{row['ratio']}x its static surfaces' {row['static_px']} px (needs {tc.RATIO_MIN}x)")
 
 
+EASE_STEPS = (0.75, 0.5, 0.25)       # a shot whose long line bends is drawn with this share of the depth travel, in turn
+
+
 def _lines_stay_straight(sws, warnings) -> None:
     """Each depth-effect photo shot's long lines on its first, middle and last frame (render/line_check.py; client
     review 2026-12 item 1): a line_check:shot:lines:bend:first:mid:last line per shot in the warnings (the render
-    job's line report reads them); a line bending more than line_check.BEND_PX fails the render
-    (TOUR_LINE_CHECK_FAIL=0: a warning; TOUR_LINE_CHECK=0: not run)."""
-    from tour_worker.errors import WorkerError
+    job's line report reads them). A shot with a line bending more than line_check.BEND_PX is not drawn like that:
+    its depth travel is eased in EASE_STEPS (line_check_eased:shot:cap:bend), and if no step is clean it is drawn
+    flat (line_check_flat:shot) - a flat shot has one camera transform, so nothing can bend. The render does not
+    fail for it (a heuristic limit failing whole tours at random). TOUR_LINE_CHECK_FAIL=0: reported only;
+    TOUR_LINE_CHECK=0: not run."""
+    from tour_worker.render import frames as fr
     from tour_worker.render import line_check as lc
     if not lc.ENABLED:
         return
+
     def check(sw):
         try:
-            return sw, lc.shot_lines(sw), None
+            r = lc.shot_lines(sw)
+            if r is None or r["bend_px"] <= lc.BEND_PX or not lc.FAIL:
+                return sw, r, None, None, []
+            cap0 = float(sw._plan_par.cap_px)
+            notes = []
+            for share in EASE_STEPS:
+                sw.set_parallax_cap(cap0 * share)
+                r2 = lc.shot_lines(sw) if sw.par is not None else None
+                if r2 is not None and r2["bend_px"] <= lc.BEND_PX:
+                    notes.append(f"line_check_eased:{sw.shot.shot_id}:{cap0 * share:.1f}px:from_{r['bend_px']}px")
+                    return sw, r2, cap0 * share, None, notes
+            sw.set_parallax_cap(0)
+            notes.append(f"line_check_flat:{sw.shot.shot_id}:from_{r['bend_px']}px")
+            return sw, None, 0.0, None, notes
         except Exception as e:  # noqa: BLE001 - a check that cannot run is a warning, not a failed render
-            return sw, None, e
-    for sw, r, e in _per_shot(sws, check):
+            return sw, None, None, e, []
+    for sw, r, cap, e, notes in _per_shot(sws, check):
         if e is not None:
             if warnings is not None:
                 warnings.append(f"line_check_failed:{sw.shot.shot_id}:{type(e).__name__}")
             continue
+        if cap is not None:
+            fr.SHOT_PARALLAX_CAP[sw.shot.shot_id] = cap
+        if warnings is not None:
+            warnings.extend(notes)
         if r is None:
             continue
         per = {f["frame"]: f["bend_px"] for f in r["frames"]}
         if warnings is not None:
             warnings.append(f"line_check:{sw.shot.shot_id}:{r['lines']}:{r['bend_px']}px:"
                             + ":".join(str(per.get(f, "-")) for f in (0, sw.n // 2, sw.n - 1)))
-        if r["bend_px"] > lc.BEND_PX and lc.FAIL:
-            raise WorkerError("line_bend", f"shot {sw.shot.shot_id}: a long line bends {r['bend_px']} px "
-                                           f"(limit {lc.BEND_PX}) under the depth effect ({r['bent']} lines over)")
 
 
 def blur_budget(sws, n: int, mb, warnings: list | None):
@@ -647,6 +668,8 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
         raise WorkerError("scene_render_failed", "a 3D plan needs its scene renderer")
     if getattr(splat, "stage_s", None) is not None:    # the renderer is cached across jobs: this job's stages only
         splat.stage_s.clear()
+    from tour_worker.render import frames as _fr
+    _fr.SHOT_PARALLAX_CAP.clear()                # (this tour's only: shot ids repeat between tours)
     with stage("shot_setup"):                  # every photo loaded, looked, its depth and masks read
         def setup(job):
             shot, t = job

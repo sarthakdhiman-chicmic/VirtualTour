@@ -305,15 +305,31 @@ def _motion_report(plan, warnings: list | None = None) -> list[dict]:
     return rows
 
 
+def _num(x: str):
+    try:
+        return float(x)
+    except ValueError:
+        return None
+
+
 def _line_report(warnings: list | None) -> list[dict]:
     """Per photo shot: its long lines judged and the worst bend (output px at 2160 p) on the first, middle and last
     frame (render/line_check.py, client review 2026-12 item 1), from the render's own line_check lines."""
-    rows = []
+    rows, action = [], {}
+    for w in warnings or []:
+        if w.startswith("line_check_eased:"):               # drawn with less depth travel
+            _, shot_id, cap, was = w.split(":")
+            action[shot_id] = {"action": "eased", "cap_px": float(cap[:-2]), "was_bend_px": float(was[5:-2])}
+        elif w.startswith("line_check_flat:"):               # drawn without depth
+            _, shot_id, was = w.split(":")
+            action[shot_id] = {"action": "flat", "cap_px": 0.0, "was_bend_px": float(was[5:-2])}
     for w in warnings or []:
         if w.startswith("line_check:"):
             _, shot_id, lines, worst, first, mid, last = w.split(":")
             rows.append({"shot_id": shot_id, "lines": int(lines), "bend_px": float(worst[:-2]),
-                         "first_px": float(first), "middle_px": float(mid), "last_px": float(last)})
+                         "first_px": _num(first), "middle_px": _num(mid), "last_px": _num(last),
+                         **action.pop(shot_id, {})})
+    rows += [{"shot_id": k, "lines": None, "bend_px": None, **v} for k, v in action.items()]     # (flat: not measured again)
     return rows
 
 

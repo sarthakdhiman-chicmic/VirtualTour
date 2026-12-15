@@ -152,6 +152,7 @@ TREE_FLOOR_X = 1.5            # (was 2.5 on 2026-12-11; the client's Turkey Trot
 TREE_BOOST_MAX = 9.0
 TREE_CAP_X = 3.0              # a tree is eased down to this x the floor (12 px at 4K): the planner's own amplitude reached 22-34 px
 TREE_NO_LEAVES_PX = 0.5
+SHOT_PARALLAX_CAP: dict = {}     # shot id -> depth travel (px) the line check settled on; 0: drawn flat (render/direct.py, cleared per tour)
 TREE_WALLS_FAIL = os.environ.get("TOUR_TREE_WALLS_FAIL", "0").lower() in ("1", "true", "yes", "on")   # tree_vs_walls under its ratio: a warning (render/direct.py)
 TREE_HEADROOM = 1.15           # a little over the travel floor (the probe is a sample)
 TREE_MIN_LEAF_SHARE = 0.005     # of the photo: a smaller crown (Turkey Trot's patio speck, 0.2 %) is too small to read, and is dropped
@@ -314,14 +315,16 @@ class ShotWarp:
                     region_warnings.append(f"motion_region_eased:{shot.shot_id}:{r.spec.id}:{k:.2f}x")
             if tree:
                 self.tree_floor_px = floor
-                if px >= floor and tr >= tfloor:
+                if px >= floor:
                     region_warnings.append(f"tree_motion:{shot.shot_id}:{r.spec.id}:{px:.1f}px:floor_{floor:.1f}px:travel_{tr:.1f}px")
+                    if tr < tfloor:           # sways at its floor but little between frames: a tree beside solid objects (the guard
+                        region_warnings.append(f"tree_motion_slow:{shot.shot_id}:{r.spec.id}:travel_{tr:.1f}px_of_{tfloor:.1f}px")
                 elif px >= low and TREE_FAIL and float((r.feather > 0).mean()) >= TREE_MIN_LEAF_SHARE:
                     raise WorkerError("tree_motion_too_faint",
                                       f"shot {shot.shot_id} tree {r.spec.id} moves {px:.1f} px on screen, {tr:.1f} px between frames "
                                       f"(needs {floor:.1f} and {tfloor:.1f} px)")
             # fire lives mostly in its light (2026-10-21): the displacement floor does not apply
-            if r.effect == "fire_flicker" or (px >= floor and (not tree or tr >= tfloor)):
+            if r.effect == "fire_flicker" or px >= floor:
                 keep.append(r)
             else:
                 region_warnings.append(f"motion_region_dropped:{shot.shot_id}:{r.spec.id}:faint_{px:.1f}px")
@@ -337,31 +340,41 @@ class ShotWarp:
         # layers slide against each other the way the move goes (tour_worker/parallax); its inputs are
         # prepared by the render job (parallax/prepare.py). A shot that cannot have it is drawn flat.
         self.par, self.par_dynamic = None, set()
-        par = getattr(plan.output, "parallax", None)
-        if par is not None:
-            try:
-                if getattr(par, "method", "depth") == "layers":
-                    from tour_worker.parallax.shot import ShotParallax as Drawer
-                else:                                       # per pixel (option B, user 2026-11-30)
-                    from tour_worker.parallax.depthwarp import ShotDepthWarp as Drawer
-                self.par = Drawer(images, shot.image_uri.split("/")[-1], self.src, self.frames,
-                                  par.cap_px, self.move_progress)
-                # layers with live content: all under a moving sky (its cloud shadows fall on the ground
-                # and the house), else those a motion region reaches
-                pad = 0.02 * sw                                 # (the regions' sway reaches a little past their box)
-                boxes = [(r.x0 - pad, r.y0 - pad, r.x0 + r.bw + pad, r.y0 + r.bh + pad) for r in self.regions]
-                self.par_dynamic = {i for i in range(len(self.par.c))
-                                    if self.sky is not None or self.par.touches(i, boxes)}
-            except Exception as e:  # noqa: BLE001 - parallax is an addition: without it the shot is as before
-                self.par = None
-                if warnings is not None:
-                    warnings.append(f"enhancement_dropped:{shot.shot_id}:parallax:error_{type(e).__name__}:{str(e)[:120]}")
+        self._images, self._plan_par = images, getattr(plan.output, "parallax", None)
+        if self._plan_par is not None:
+            cap = SHOT_PARALLAX_CAP.get(shot.shot_id, self._plan_par.cap_px)   # (eased / dropped by the line check: render/direct.py)
+            if cap > 0:
+                self.set_parallax_cap(cap, warnings)
         # motion blur: whether each frame blurs is decided once, before the first frame (blur_plan)
         self.blur = getattr(plan.output, "motion_blur", None)
         self.blur_n = None              # per frame: shutter samples (1 = drawn as without blur)
         self.blur_extent = None         # per frame: on-screen travel while the shutter is open, px
         if self.blur is not None and self._path is not None:
             self.blur_n = self.blur_plan(warnings)
+
+    def set_parallax_cap(self, cap: float, warnings: list | None = None) -> None:
+        """Build (or rebuild) the shot's depth drawer at `cap` px of near-far travel; cap 0: the shot is drawn flat.
+        The render's line check eases a shot whose long line bends (render/direct._lines_stay_straight)."""
+        self.par, self.par_dynamic = None, set()
+        par, shot, sw = self._plan_par, self.shot, self.sw
+        if par is None or cap <= 0:
+            return
+        try:
+            if getattr(par, "method", "depth") == "layers":
+                from tour_worker.parallax.shot import ShotParallax as Drawer
+            else:                                       # per pixel (option B, user 2026-11-30)
+                from tour_worker.parallax.depthwarp import ShotDepthWarp as Drawer
+            self.par = Drawer(self._images, shot.image_uri.split("/")[-1], self.src, self.frames, cap, self.move_progress)
+            # layers with live content: all under a moving sky (its cloud shadows fall on the ground
+            # and the house), else those a motion region reaches
+            pad = 0.02 * sw                                 # (the regions' sway reaches a little past their box)
+            boxes = [(r.x0 - pad, r.y0 - pad, r.x0 + r.bw + pad, r.y0 + r.bh + pad) for r in self.regions]
+            self.par_dynamic = {i for i in range(len(self.par.c))
+                                if self.sky is not None or self.par.touches(i, boxes)}
+        except Exception as e:  # noqa: BLE001 - parallax is an addition: without it the shot is as before
+            self.par = None
+            if warnings is not None:
+                warnings.append(f"enhancement_dropped:{shot.shot_id}:parallax:error_{type(e).__name__}:{str(e)[:120]}")
 
     def _reweight(self, r) -> None:
         """A tree whose amplitude changed gets its hold-still weights again at that amplitude: the guard around solid
