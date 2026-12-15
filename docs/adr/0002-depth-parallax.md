@@ -1,9 +1,10 @@
 # ADR 0002: Depth parallax on photo tours - parked 2026-11-26, unparked 2026-11-30 (per-pixel)
 
-- **Status:** Updated 2026-12-08. The 2026-11-26 decision to park the rigid-layer build is superseded by the
+- **Status:** Updated 2026-12-15 (depth on by default in the backend too, client review 2026-12-11 item 2;
+  exterior shots flat, ADR 0012). Before that, updated 2026-12-08. The 2026-11-26 decision to park the rigid-layer build is superseded by the
   2026-11-30 decision (product owner, "option B") to draw parallax per pixel and turn it on. Item 10 is
   built and on by default; no client sign-off on the per-pixel result is recorded yet.
-- **Date:** 2026-11-26 (parked), 2026-11-30 (unparked); this record revised 2026-12-08
+- **Date:** 2026-11-26 (parked), 2026-11-30 (unparked); this record revised 2026-12-08 and 2026-12-15
 - **Scope:** photo tours (`tour_worker/parallax/`, `planner/config.py`,
   `config.py`, `jobs/render.py`, `render/frames.py`, `render/direct.py`).
 
@@ -51,8 +52,11 @@ rigid-layer drawer stays in the code (`par.method == "layers"`), unused by defau
   used by `render/frames_gpu.GpuShot`): it makes the same source-pixel maps on the GPU and the live photo
   (moving sky, motion regions) is sampled through them. A default photo tour is drawn on the GPU path with
   parallax on. Only `method: "layers"` still falls back to the CPU. Not yet timed on the pod.
-- **Per tour:** parallax is a request option (`options.parallax`; the backend's create-tour field `parallax`,
-  off unless the request says true; tours saved before the toggle keep the worker's default, on).
+- **Per tour:** parallax is a request option (`options.parallax`, default on). The backend's create-tour field
+  `parallax` defaults to on as well, since 2026-12-14 (backend a0fca29, client review 2026-12-11 item 2): a
+  request that leaves it out gets depth, and only an explicit false draws the tour flat. Tours saved before the
+  toggle have no key and keep the worker's default, on.
+- **Not on exterior shots** (2026-12-15, ADR 0012): exterior-tier rooms are drawn flat whatever the request says.
 - **No render yet shows it.** The one render of the per-pixel build on the pod (2026-11-30, 8K listing, 16 px)
   ran on the GPU path, which then dropped parallax (`enhancement_dropped:tour:parallax:gpu_photo_path`; no
   `parallax_prep` stage in its timings), so it was drawn flat. The GPU drawer of 2026-12-08 is not on the pod

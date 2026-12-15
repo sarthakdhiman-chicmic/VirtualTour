@@ -2,6 +2,8 @@
 
 - **Status:** Accepted by the product owner, 2026-11-20. A departure from client review item 19, so
   it goes to the client for written approval (review item 23).
+- **Updated 2026-12-15** for client review 2026-12-11 items 3 and 5 and the retirement of Mask2Former
+  (see "Since then" below).
 - **Date:** 2026-11-20
 - **Scope:** `tour_segment` (photo tours: motion masks, scene summaries, automatic room typing) and
   `scene_label` (3D tours: the classes voted onto every splat).
@@ -65,3 +67,20 @@ labelling alike.
 - **Cache.** Every photo is segmented again once (`SEGMENT_VERSION` 4).
 - **Reversible.** `MODELS` in `vision/segment.py` holds one entry per checkpoint; our own
   Mask2Former goes in beside it when it exists, with its labels mapped through `COMMON`.
+
+## Since then
+
+- **Mask2Former retired (2026-12-08).** The own-checkpoint plan of review item 19 has stopped; no pipeline
+  segments with Mask2Former, and the ADE20K weights are in no path. OneFormer stays the segmenter. The product
+  owner is training a model of their own on the COCO classes plus water classes; when it is ready it goes in
+  `MODELS` beside OneFormer, with its labels mapped through `COMMON`.
+- **What may move is an allow-list, not every detected region (2026-12-11, item 3).** Each photo's motion rule
+  follows its setting: indoors only curtains move (`fabric_sway`), plus what a window shows (sky, outdoor trees,
+  water); outdoors sky, trees and water (`planner/config.py` `perceptual_allowed_indoors` /
+  `perceptual_allowed_outdoors`). Potted plants are no longer a motion class anywhere, in photo or 3D tours, so a
+  sculpture taken for a plant cannot bend however the mask reads. The render result lists every animated region
+  with its class and the shot's setting (the motion report).
+- **Only the water surface moves (2026-12-11, item 5).** Water regions lose a band around any `NOT_WATER` class
+  that touches them (bridge, boat, building, road, fence ...; `vision/segment.py`), so a bridge over a river
+  stays still. `SEGMENT_VERSION` is 5: cached masks from before are segmented again. A thing COCO does not name
+  (and so cannot take out) is left to the product owner's own model.

@@ -1,25 +1,28 @@
 # Licences
 
-## Mask2Former (tour_segment, scene_label)
-- **Code:** Mask2Former (Meta) is MIT.
-- **Production checkpoint (required, SOW §3.2):** our own panoptic Mask2Former, Swin-B backbone
-  pretrained on ImageNet-1K, trained on our data with the motion classes added. Not yet trained;
-  it replaces the interim weights below in both photo tours and 3D labelling.
-- **Interim weights, development only:** `facebook/mask2former-swin-large-ade-panoptic` (revision
-  and sha256 pinned in `tour_worker/vision/segment.py`; model card licence "other"). They are
-  trained on **ADE20K**, whose images are licensed for non-commercial research and education (MIT
-  CSAIL terms). **Acceptance of the ADE20K weights has not been given** (client review 2026-11-20,
-  item 19); the licence is under review, and these weights must not be in the production path.
-- Replaced OneFormer (COCO + ADE20K, two passes) on 2026-11-11. `training/fireplace_adapter/` is
-  an offline OneFormer experiment and is not used by any job.
+## Segmentation (tour_segment, scene_label)
+- OneFormer COCO since 2026-11-20 (`shi-labs/oneformer_coco_swin_large`, revision and sha256 pinned in
+  `tour_worker/vision/segment.py`; docs/adr/0001).
+- Mask2Former was retired on 2026-12-08: the ADE20K weights (`facebook/mask2former-swin-large-ade-panoptic`) are in
+  no path of the worker. `training/fireplace_adapter/` is an offline experiment and is not used by any job.
 
-## Music tracks (SOW §5.3C, MU-06)
-Each track's licence comes from the music library with the track (`music_track.licence`) and is
-recorded in the plan (`music.licence`) and echoed in the plan job's `music_licence`; a track sent
-without one is warned `music_licence_missing`. The demo track `poradovskyi` ("Real Estate Luxury
-Music", Pixabay download 530233) is under the Pixabay Content License: commercial use allowed, no
-attribution, no standalone redistribution of the audio. Its use inside an automated video product
-is not yet confirmed and it is used for demos only.
+## Music tracks (SOW §5.3C, MU-06; client review 2026-12-11 item 11)
+Only commercially licensed music is rendered. Each track's licence comes from the music library with the track
+(`music_track.licence`), is recorded in the plan (`music.licence`) and echoed in the plan job's `music_licence`.
+A tour with music renders only when that licence:
+- exists,
+- is cleared for commercial use (`commercial_use: true`),
+- has its proof attached (`proof_uri`), and
+- has not lapsed (`expires`, when given).
+
+Otherwise `tour_render` fails with code `music_licence` and says why (`music_licence_missing`,
+`_not_commercial`, `_no_proof` or `_expired:<date>`; `render/licence.py`). `MUSIC_LICENCE_REQUIRED=0` turns
+the failure off for internal test renders only; it is on by default. A tour without music has nothing to check.
+
+The demo tracks downloaded from Pixabay (`poradovskyi`, "Real Estate Luxury Music", download 530233; `solarflex`)
+have no licence cleared for commercial use with proof: `solarflex` is recorded with `commercial_use: false`, and a
+render with it failed on this rule on 2026-12-15 (`music_licence_not_commercial`). They are for internal tests only;
+every track in the library needs a licence cleared for commercial use, with proof, before a client render.
 
 ## 3D tours (plan 1.6)
 - **gsplat** (Apache-2.0, nerfstudio-project): the CUDA rasteriser for Gaussian splat scenes

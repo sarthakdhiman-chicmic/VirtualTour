@@ -1,8 +1,8 @@
 # Progress
 
-Checkpoint: 2026-11-26, branch `feat/splat-tours` (the current pipeline, pushed). The client review of
-2026-11-20 (23 items) is answered item by item below; departures from it are ADRs 0001-0006; ADRs 0007-0009 record the 2026-12 changes (clean openings, one look, trees vs walls). Update this file
-at each checkpoint: what changed, what is decided, what is open. How to run and call the worker
+Checkpoint: 2026-12-15, branch `feat/gpu-parallel-draw` (pushed). The client review of 2026-12-11 (15 items) is
+answered item by item below, then the 2026-11-20 review (23 items). Departures and decisions are ADRs 0001-0014
+(`docs/adr/`). Update this file at each checkpoint: what changed, what is decided, what is open. How to run and call the worker
 is in README.md.
 
 ## Where the worker stands
@@ -86,7 +86,12 @@ pod's 14 CPUs (the A100 has no hardware encoder).
 - Transitions are hard cuts on the music; a fade only daylight <-> twilight; no zoom punches.
 - Departures from the client's 2026-11-20 review need the client's written approval and an ADR
   (`docs/adr/`): 0001 segmentation, 0002 depth parallax (parked, then per-pixel), 0003 pool fittings / spa, 0004 fire,
-  0005 no drone clips, 0006 3D room changes and the lens limit.
+  0005 no drone clips, 0006 3D room changes and the lens limit, 0014 the 12 s fly-through (approved, 2026-12-11
+  item 9). Since the 2026-12-11 review (item 15), any further departure needs the client's written approval and an
+  ADR before it is built. ADRs 0007-0013 record decisions within the review (clean openings, one look, trees vs
+  walls, depth breaks, walkthrough tours, flat exteriors, continuity and the music licence).
+- Depth is on by default in the worker and the backend's create-tour field (ADR 0002); exterior shots are flat (ADR 0012).
+- Music: no render without a licence cleared for commercial use, with proof (ADR 0013, LICENSES.md).
 - Beat sync: librosa, not aubio. Any sync change must pass `tools/music/sync_regression.py
   --compare tools/music/sync_baseline.json` (but see Open: the baseline is stale).
 - Audio and video must stay in sync in every player: no MP4 edit lists (`encode.mux_aligned`).
@@ -109,7 +114,30 @@ pod's 14 CPUs (the A100 has no hardware encoder).
 - 3D: the hallway link turns only 25 deg (turn-speed cap); a bedroom lost its walk-in to the
   room-to-breathe rule; one label sits in the wrong room (a bed on the balcony).
 - Renderer design doc, social exports (vertical framing parked).
-- Segmentation trained on our own data (item 19): needs labelled data (ADR 0001).
+- Segmentation: Mask2Former retired 2026-12-08; the product owner is training their own model (ADR 0001).
+
+## 2026-12-15 — client review of 2026-12-11, item by item
+
+| # | Item | State | Where |
+| --- | --- | --- | --- |
+| 1 | Every shot opens clean | Built: depth starts at zero displacement and builds to a 32 px cap, thin structures take their surface's depth, fill from the far side only, line check on first / middle / last frame; a shot whose line bends is eased or drawn flat (ADR 0007, 0010). Bella Vista walkthrough on the pod: worst line 5.67 px | `parallax/`, `render/line_check.py` |
+| 2 | Depth on by default everywhere | Built: backend field defaults on (backend a0fca29); exterior shots flat on the user's request (ADR 0002, 0012) | backend `virtual_tour/schemas.py` |
+| 3 | Nothing moves indoors except curtains | Built: allow-list per interior / exterior setting, plants no motion class, motion report per shot (ADR 0001) | `planner/config.py`, `jobs/render.py` |
+| 4 | Outdoor trees sway visibly | Partly: trees measured against the shot's walls and reported per exterior shot; the render no longer fails on it (b3bc742, ADR 0009). Turkey Trot and the walkthrough's exteriors still read 0.3-0.9x the walls. Open | `motion/canopy.py`, ADR 0009 |
+| 5 | Only the water surface moves | Built: a band around bridges, boats, buildings and shore taken out of water (ADR 0001); classes COCO lacks wait for the product owner's own model | `vision/segment.py` |
+| 6 | One consistent look per tour | Built: interior white balance and exposure matched to the hero; exceptions flagged (ADR 0008) | `planner/look.py` |
+| 7 | 3D title / end card, logo, MLS copy | Built: 3D requests carry branding and `mls_copy` | `render/overlays.py` |
+| 8 | Nothing near the lens blocks the view | Built: nothing within 0.6 m covers over 10% of the frame, door flights included (fd4f1ff, 61aba71) | `planner3d/` |
+| 9 | Shot length 3-8 s, fly-through up to 12 s | Built (3f1afb5); green house local plan 3.1-8.0 s; approved departure recorded (ADR 0014) | `planner3d/plan.py` |
+| 10 | Every change of direction judged | Built (161d00b, feecefd, ADR 0013): sideways-to-forward is a turn; photo cuts judged where the sync may make them. Bella Vista walkthrough local plan: 2 of 19 cuts over 45 deg (was 8 under the new rule). Not yet on a pod render | `render/continuity.py`, `planner/cinematic.py` |
+| 11 | Commercially licensed music only | Built: the render fails without a cleared licence with proof (ADR 0013); confirmed on the pod (walk3 failed `music_licence_not_commercial`) | `render/licence.py` |
+| 12 | Source material from the client's sets, >= 3,840 px | Needs the client: of 183 listings we hold, only 596 Bella Vista Way has a complete set at 4500 px (32 of 81 photos); 157 top out at 2048 px. List sent as `source_sets_2026-12-15.csv` | - |
+| 13 | Keep the originals | Checked in the backend code (2026-12-15): the browser uploads each photo straight to S3 on a presigned URL, with no server-side resize, under `uploads/<tenant>/<project>/original/` (`is_source_original`, protected from clean-up); a tour photo picked from the uploads is rendered from that same key (`virtual_tour/router.py`). A staged photo renders from its staging output, by design. Not checked: whether the frontend shrinks photos before upload, and uploads without a project (stored under `batches/`, not protected). Turkey Trot came to us as 1536 px copies; its originals are not in our sets | backend `uploads/`, `virtual_tour/` |
+| 14 | Render under 3 min (90 s 4K) | Open: GPU frames drawn in parallel (2 draw slots, a CUDA stream each), scenes kept on the volume; the 90 s 4K walkthrough took 268-292 s on the pod | `render/` |
+| 15 | Records | This file, ADRs 0001 / 0002 updated, LICENSES.md music rule, ADR 0014 the approved departure | `docs/adr/` |
+
+Also 2026-12-15 (user requests): walkthrough tours where every photo plays and rooms are keyed by the
+photographer's labels (ADR 0011); one zoom direction per room and poles kept out of the moving sky (ADR 0012).
 
 ## 2026-12-11 — synced with the tour code of the merged articulait-ai repo
 
