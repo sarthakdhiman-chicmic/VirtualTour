@@ -340,7 +340,8 @@ class ShotWarp:
         The render's line check eases a shot whose long line bends (render/direct._lines_stay_straight)."""
         self.par, self.par_dynamic = None, set()
         par, shot, sw = self._plan_par, self.shot, self.sw
-        if par is None or cap <= 0:
+        from tour_worker.parallax.prepare import depth_wanted
+        if par is None or cap <= 0 or not depth_wanted(shot):      # exterior shots: flat
             return
         try:
             if getattr(par, "method", "depth") == "layers":

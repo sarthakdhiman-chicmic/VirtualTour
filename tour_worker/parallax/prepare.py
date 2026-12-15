@@ -40,9 +40,16 @@ def planes_path(images: str, name: str) -> str:
     return os.path.join(images, DIRNAME, name + ".planes.npz")
 
 
+def depth_wanted(shot) -> bool:
+    """Exterior shots (front, back, garden, aerial ...) are drawn flat (user 2026-12-15: "remove depth from
+    exterior shots"): the house, trees and wires against the sky are where the depth broke most."""
+    from tour_worker.scoring.rooms import tier_for
+    return tier_for(getattr(shot, "room_type", None)) != "exterior"
+
+
 def photo_names(plan) -> list[str]:
     return sorted({s.image_uri.split("/")[-1] for s in plan.shots
-                   if s.camera.type not in ("bezier_path", "video_clip") and s.image_uri})
+                   if s.camera.type not in ("bezier_path", "video_clip") and s.image_uri and depth_wanted(s)})
 
 
 def segment(seg, rgb) -> tuple[np.ndarray, dict[int, str]]:

@@ -41,6 +41,9 @@ SKY_DE = 10.0              # outside the model's sky: within this colour distanc
 SKY_TEXTURE = 3.0          # ... and this smooth (std of lightness, 5x5): sky between branches, not slate
 DARKER_DL = 12.0           # darker than the clear blue sky there by this much (Lab L) ...
 NEAR_PX = 48               # ... within this of the foreground and hanging off it: foreground
+POLE_W = 0.012             # poles: thinner than this share of the width (poles())
+POLE_EDGE, POLE_SHARP, POLE_MIN_PX = 40.0, 0.6, 50
+CLOUD_L = 230.0            # a cloud's sliver is brighter than this (Lab L); a sunlit pole duller
 THIN_PX, THIN_DL = 9, 10.0  # the sky's own colour leaves out detail darker than its 9 px surround
 PLATE_INSET_PX = 3         # the plate keeps photo pixels only this far inside the sky (no mixed edge)
 FINE_PX = 8                # hidden sky this close to visible sky is inpainted at full resolution
@@ -141,8 +144,52 @@ def refine_alpha(bgr: np.ndarray, coarse: np.ndarray) -> np.ndarray:
     hole = (stats[:, cv2.CC_STAT_AREA] < 40) & ~solid
     hole[0] = False
     a = a | hole[labels]
+    a = a & ~poles(bgr, a, inside, L)
     a = a.astype(np.float32)
     return cv2.GaussianBlur(a, (0, 0), 1.0) * a
+
+
+def poles(bgr: np.ndarray, a: np.ndarray, inside: np.ndarray, L: np.ndarray) -> np.ndarray:
+    """The sunlit parts of poles, crossarms and masts the sky took in (Bella Vista review 2026-12-15: "the
+    telephone and electric poles are being affected by the cloud shift movement"). Sunlit wood is light and
+    grey enough to pass for cloud, and no darker than the sky, so the thin-thing rule above misses it. A pole's
+    sky-coloured pieces are: not blue; thin (narrower than POLE_W of the width); sharp-edged all round (a cloud's
+    edge is soft); duller than a cloud (mean L under CLOUD_L - Turkey's cloud slivers along treetops sit at
+    226-246, Bella Vista's sunlit pole at 177-220); and joined to the foreground through what is not sky (the
+    pole's shaded side runs down to the street)."""
+    h, w = a.shape
+    b, g, r = (bgr[..., i].astype(np.float32) for i in range(3))
+    cand = (a & ~((b >= g + 6) & (b >= r + 12))).astype(np.uint8)
+    # thin: gone after an opening POLE_W wide (at a quarter of the size: the same shape, 16x less work)
+    q = 4 if min(h, w) >= 1200 else 1
+    small = cv2.resize(cand, (w // q, h // q), interpolation=cv2.INTER_AREA) if q > 1 else cand
+    t = max(2, int(round(POLE_W * w / q)))
+    wide = cv2.morphologyEx(small, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * t + 1, 2 * t + 1)))
+    wide = cv2.resize(wide, (w, h), interpolation=cv2.INTER_NEAREST) > 0 if q > 1 else wide > 0
+    thin = (cand > 0) & ~wide
+    n, lab, st, _ = cv2.connectedComponentsWithStats(thin.astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return np.zeros_like(a)
+    area = st[:, cv2.CC_STAT_AREA]
+    gm = cv2.magnitude(cv2.Sobel(L, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(L, cv2.CV_32F, 0, 1, ksize=3))
+    sharp = cv2.dilate(gm, np.ones((5, 5), np.uint8)).ravel() > POLE_EDGE
+    rim = (thin & ~(cv2.erode(thin.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)).ravel()
+    flat = lab.ravel()
+    n_sharp = np.bincount(flat[rim], weights=sharp[rim].astype(np.float64), minlength=n)
+    n_rim = np.bincount(flat[rim], minlength=n)
+    mean_L = np.bincount(flat, weights=L.ravel().astype(np.float64), minlength=n) / np.maximum(area, 1)
+    keep = (n_sharp >= POLE_SHARP * np.maximum(n_rim, 1)) & (area >= POLE_MIN_PX) & (mean_L < CLOUD_L)
+    keep[0] = False
+    found = keep[lab]
+    if not found.any():
+        return found
+    fg = ~inside
+    near_fg = cv2.dilate(fg.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    reach = cv2.dilate(found.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    n2, lab2 = cv2.connectedComponents((reach | ~a | near_fg).astype(np.uint8), connectivity=8)
+    hangs = np.zeros(n2, bool)
+    hangs[np.unique(lab2[fg])] = True
+    return found & hangs[lab2]
 
 
 def _field(img: np.ndarray, known: np.ndarray) -> np.ndarray:

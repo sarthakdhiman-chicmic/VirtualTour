@@ -513,7 +513,7 @@ def _build_shot_plan(
             inputs.append(ShotInput(
                 shot_id=shot.shot_id, src_w=shot.source.width, src_h=shot.source.height,
                 room_type=shot.room_type, narrative_stage=shot.narrative_stage, role=shot.role,
-                duration_s=path_len[shot.shot_id],
+                room_key=shot.room_key, duration_s=path_len[shot.shot_id],
                 cut_from_u=max(0.0, 1.0 - 2 * handle / path_len[shot.shot_id]) if handle else 1.0,
                 **({"peak_x": ctx.interest_x if ctx else m.peak_x,
                     "peak_y": ctx.interest_y if ctx else m.peak_y, "spread": m.spread,

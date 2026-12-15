@@ -154,7 +154,11 @@ TRAVELLING = {
 CROP_VARIANTS = {"crane", "rise", "aerial_orbit", "aerial_approach", "slider", "gimbal_track",
                  "gimbal_orbit", "pedestal", "vertical_glide"}
 ZOOM_LED = {"pull_back", "crane"}   # + every push-in: the move IS the zoom
-ZOOM_SHARE = 1 / 3                  # at most this share of the tour's shots zoom-led
+ZOOM_SHARE = 1 / 5                  # at most this share of the tour's shots zoom-led (1/3 until user 2026-12-15)
+# one room never zooms in and out across its shots (user 2026-12-15: "reduce the frequency [of] zoom in and
+# zoom out in [a] single scene"): a room's second zoom-led move costs, more if it zooms the other way
+ZOOM_ROOM_AGAIN = 2.0
+ZOOM_ROOM_FLIP = 6.0
 ZOOM_OVER_PENALTY = 5.0          # above any fit bonus: the share is a cap, not a preference
 ZOOM_RUN_PENALTY = 6.0
 ZOOM_IN_VARIANTS = {"aerial_approach"}  # every other variant ends wider than it starts
@@ -226,6 +230,7 @@ class ShotInput:
     # continuous cuts: the earliest share of the move's path the beat sync may cut it at (its handles;
     # 1.0: cut at the path's end)
     cut_from_u: float = 1.0
+    room_key: str | None = None         # the shot's room (two rooms of one type stay two)
 
 
 @dataclass
@@ -762,6 +767,7 @@ def candidates(shot: ShotInput, cat: str, out_w: int, out_h: int) -> list[dict]:
     part = part_of_home(shot, cat)
     for c in out:
         c["part"] = part
+        c["room"] = shot.room_key or shot.room_type
         c["ends"] = move_ends(c.get("keyframes"), shot.src_w, shot.src_h, out_w, out_h, shot.cut_from_u)
     return out
 
@@ -828,6 +834,14 @@ def zoom_led(c: dict) -> bool:
     return c["variant"] in ZOOM_LED or c.get("mode") == "push"
 
 
+def zoom_way(c: dict) -> int:
+    """A zoom-led move's way: +1 in, -1 out (from its keyframes; a compound move: by its kind)."""
+    kfs = c.get("keyframes")
+    if kfs:
+        return 1 if kfs[-1]["zoom"] > kfs[0]["zoom"] else -1
+    return 1 if c.get("mode") == "push" or c["variant"] in ZOOM_IN_VARIANTS else -1
+
+
 def select(cands: list[list[dict]]) -> list[dict]:
     zoom_cap = max(1, math.ceil(ZOOM_SHARE * len(cands)))
     beams = [(0.0, [], {})]
@@ -855,6 +869,10 @@ def select(cands: list[list[dict]]) -> list[dict]:
                         s -= ZOOM_RUN_PENALTY
                     if uses.get("zoom", 0) + 1 > zoom_cap:
                         s -= ZOOM_OVER_PENALTY
+                    if c.get("room") is not None:
+                        ways = uses.get(("zoom_room", c["room"]), ())
+                        if ways:
+                            s -= ZOOM_ROOM_FLIP if -zoom_way(c) in ways else ZOOM_ROOM_AGAIN
                 s -= 1.0 * uses.get((c["variant"], c["d"]), 0)
                 # a move seen twice already costs; each further use more (user 2026-12-15: "the camera
                 # move is being reused")
@@ -865,6 +883,8 @@ def select(cands: list[list[dict]]) -> list[dict]:
                 u[c["variant"]] = u.get(c["variant"], 0) + 1
                 if zoom_led(c):
                     u["zoom"] = u.get("zoom", 0) + 1
+                    if c.get("room") is not None:
+                        u[("zoom_room", c["room"])] = u.get(("zoom_room", c["room"]), ()) + (zoom_way(c),)
                 nxt.append((s, seq + [ci], u))
         nxt.sort(key=lambda b: (-b[0], b[1]))
         beams = nxt[:BEAM]
