@@ -154,6 +154,8 @@ TREE_CAP_X = 3.0              # a tree is eased down to this x the floor (12 px 
 TREE_NO_LEAVES_PX = 0.5
 SHOT_PARALLAX_CAP: dict = {}     # shot id -> depth travel (px) the line check settled on; 0: drawn flat (render/direct.py, cleared per tour)
 TREE_WALLS_FAIL = os.environ.get("TOUR_TREE_WALLS_FAIL", "0").lower() in ("1", "true", "yes", "on")   # tree_vs_walls under its ratio: a warning (render/direct.py)
+EDGE_MARGIN_R = 1.15           # x the depth effect's largest slide (photo px): the window keeps this far inside the photo
+EDGE_MIN_K = 0.9               # ... shrinking it by no more than this (a larger need is the depth check's to ease)
 TREE_HEADROOM = 1.15           # a little over the travel floor (the probe is a sample)
 TREE_MIN_LEAF_SHARE = 0.005     # of the photo: a smaller crown (Turkey Trot's patio speck, 0.2 %) is too small to read, and is dropped
 TREE_FAIL = os.environ.get("TOUR_TREE_MOTION_FAIL", "1").lower() not in ("0", "false", "no", "off")
@@ -367,9 +369,31 @@ class ShotWarp:
             r.feather, r.solid = leaf_weight(self.src, raw, float(r.amp))
 
     def homography(self, f: int) -> np.ndarray:
-        (cx, cy, z), r = self.frames[f]
-        return np.array(rotate_homography(cx, cy, z, self.sw, self.sh, self.ow, self.oh, self.hfov) if self.rotate
-                        else crop_roll_homography(cx, cy, z, r, self.sw, self.sh, self.ow, self.oh))
+        return self._homography_of(self.frames[f])
+
+    def _inside(self, m: np.ndarray) -> np.ndarray:
+        """m (output px -> photo px) with its window kept EDGE_MARGIN_R x the depth effect's largest slide inside the photo:
+        a window reaching the photo's edge (a move ending on the whole photo, zoom ~1) had its edge drawn from beyond the
+        photo, its last row or column repeated as streaks (Bella Vista staircase 2026-12-15). The window shrinks about
+        its centre by the least that keeps it in - a few % at most, only on shots drawn with depth."""
+        mpx = float(getattr(self.par, "shift_px", 0.0) or 0.0) if getattr(self, "par", None) is not None else 0.0
+        if mpx <= 0:
+            return m
+        margin = EDGE_MARGIN_R * mpx
+        pts = m @ np.array([[self.ow / 2, 0, self.ow, 0, self.ow], [self.oh / 2, 0, 0, self.oh, self.oh], [1, 1, 1, 1, 1]], float)
+        pts = pts[:2] / pts[2]
+        cx, cy = pts[:, 0]
+        k = 1.0
+        for x, y in pts[:, 1:].T:
+            for d, lo, hi in ((x - cx, cx - margin, self.sw - margin - cx), (y - cy, cy - margin, self.sh - margin - cy)):
+                room = lo if d < 0 else hi
+                if abs(d) > 1e-6 and room > 0 and abs(d) > room:
+                    k = min(k, room / abs(d))
+        k = max(k, EDGE_MIN_K)
+        if k >= 1.0:
+            return m
+        c = np.array([[1, 0, self.ow / 2], [0, 1, self.oh / 2], [0, 0, 1]], float)
+        return m @ c @ np.diag([k, k, 1.0]) @ np.linalg.inv(c)
 
     def maps(self, f: int, step: int | None = None):
         """Full-frame (map_x, map_y, gain or None) of frame f with the motion regions applied
@@ -395,8 +419,8 @@ class ShotWarp:
 
     def _homography_of(self, state) -> np.ndarray:
         (cx, cy, z), r = state
-        return np.array(rotate_homography(cx, cy, z, self.sw, self.sh, self.ow, self.oh, self.hfov) if self.rotate
-                        else crop_roll_homography(cx, cy, z, r, self.sw, self.sh, self.ow, self.oh))
+        return self._inside(np.array(rotate_homography(cx, cy, z, self.sw, self.sh, self.ow, self.oh, self.hfov) if self.rotate
+                                     else crop_roll_homography(cx, cy, z, r, self.sw, self.sh, self.ow, self.oh)))
 
     def state_at(self, fr: float):
         """The camera ((cx, cy, zoom), roll) at fractional frame fr - the formulas of camera_frames

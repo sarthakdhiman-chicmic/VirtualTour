@@ -38,14 +38,14 @@ THIN_DROP = 0.04          # relative inverse-depth drop to the surround that mak
 LINE_FRAC = 0.12          # a line is long at this share of the width: its depth is made straight (straighten_lines)
 LINE_HALF = 3             # (WORK_W px) the band either side of a line that takes its straight depth
 LINE_STEP = 1             # (WORK_W px) between a line's depth samples
-THIN_HOLE = 3             # (solve-grid px) a gap narrower than 2x this between landed pixels is a rim parting, not a reveal
+THIN_GAP_2160 = 24        # (output px at 2160 p) a gap narrower than this between landed pixels is a rim parting, not a reveal
 SRC_CLEAR = 4             # (WORK_W px) the fill's colour comes from this far from the strip's edge, never the edge's own lip
 FILL_SIGMA = 1.5          # (WORK_W px) the far-side fill is smoothed this much, no more: it is seen beside edges
 FAR_SHARE = 0.85          # a background fill's source pixels are at least this x the far side's depth
 FWD_R = 0.35              # (of the width) the radius a forward move's parallax is measured at
 
 
-DEPTH_VERSION = "d5"       # the prepared depth's format (d5: glass panes flattened to their surround, fill colour from clear of the edge; d4: fill kept sharp; d3: thin structures flattened, long lines straightened, far-side-only background)
+DEPTH_VERSION = "d6"       # the prepared depth's format (d6: glass panes in the wall plane, wires against the sky flattened, fabrics smoothed; d5: fill colour from clear of the edge; d4: fill kept sharp; d3: thin structures flattened, long lines straightened, far-side-only background)
 
 
 def depth_path(images: str, name: str) -> str:
@@ -111,30 +111,109 @@ def straighten_lines(img: np.ndarray, z: np.ndarray) -> np.ndarray:
     return (1.0 / np.maximum(out, 1e-6)).astype(np.float32)
 
 
-PANE_RING = 9             # (WORK_W px) the ring around a pane whose median depth the pane takes
+PANE_FRAME = 8            # (WORK_W px) around a pane, its frame: in the wall's plane with it (its lines stay one depth)
+PANE_RING = 9             # (WORK_W px) the ring beyond the frame whose depth plane the pane takes
+PANE_FIT_TOL = 0.03       # a pane's surround fitting its plane worse than this (median, of its inverse depth) is no wall
+PANE_FRAME_TOL = 0.05     # a pane's frame off its wall's fitted plane by more than this (median, relative) is not set in it
 PANE_MAX = 0.4            # a pane region over this share of the photo is a mis-segmentation: left alone
 PANE_LABELS = ("windowpane", "mirror")        # the segmenter's common names for glass that shows something else
+SKY_THIN_FRAC = 0.0085    # (of the width) a near structure narrower than this against the sky is a wire / an extra
+SOFT_LABELS = ("bed", "blanket", "pillow", "towel", "rug", "curtain", "sofa")   # fabrics: one smooth surface each
+SOFT_SIGMA_FRAC = 0.01    # (of the width) how far a fabric's depth is smoothed: its folds and pattern carry no depth
+
+
+def _plane_fit(inv: np.ndarray, ring: np.ndarray):
+    """(a, b, c) of inv = a x + b y + c over the ring's pixels (a plane's inverse depth is linear in the image),
+    a few reweighting steps against what is not the wall (a shelf, a vase in the ring). None when it cannot, or when
+    the ring is no one plane (its median misfit over PANE_FIT_TOL of its depth)."""
+    ys, xs = np.nonzero(ring)
+    if len(xs) < 50:
+        return None
+    v = inv[ys, xs].astype(np.float64)
+    A = np.stack([xs, ys, np.ones_like(xs)], 1).astype(np.float64)
+    w = np.ones_like(v)
+    for _ in range(4):
+        sw = np.sqrt(w)
+        coef, *_ = np.linalg.lstsq(A * sw[:, None], v * sw, rcond=None)
+        r = np.abs(v - A @ coef)
+        w = 1.0 / (1.0 + (r / max(0.02 * float(np.median(v)), 1e-6)) ** 2)
+    if float(np.median(r)) > PANE_FIT_TOL * max(float(np.median(v)), 1e-6):
+        return None                     # the ring is not one surface: glass standing in the room (a shower screen), not set in a wall
+    return coef
 
 
 def flatten_panes(z: np.ndarray, pane: np.ndarray) -> np.ndarray:
-    """Depth z with every glass pane (a window, a mirror: pane, uint8 mask) given the depth of the wall or frame around it.
-    What is seen through glass is not the glass's surface: the depth model gives it the depth of the view beyond or of
+    """Depth z with every glass pane (a window, a mirror: pane, uint8 mask) in the plane of the wall around it.
+    What is seen in glass is not the glass's surface: the depth model gives it the depth of the view beyond or of
     a reflection, so the pane slid against its own frame and tore along it (user review 2026-12-15: depth is not for
-    glass or wires, the rear plane). Flat in the wall's plane, the pane moves with the wall and keeps its picture."""
+    glass or wires, the rear plane). With its frame, in the wall's plane - fitted, so a pane on a receding wall recedes with it - the
+    pane moves with the wall and keeps its picture."""
     n, lab = cv2.connectedComponents((pane > 0).astype(np.uint8), connectivity=8)
     if n <= 1:
         return z
     inv = (1.0 / np.maximum(z, 1e-6)).astype(np.float32)
     out = inv.copy()
     area = float(z.size)
+    h, w = z.shape
     for i in range(1, n):
         comp = (lab == i).astype(np.uint8)
         if comp.sum() < 0.0005 * area or comp.sum() > PANE_MAX * area:
             continue
-        ring = (cv2.dilate(comp, np.ones((2 * PANE_RING + 1,) * 2, np.uint8)) > 0) & (cv2.dilate(comp, np.ones((7, 7), np.uint8)) == 0)
-        if ring.sum() < 50:
+        ys0, xs0 = np.nonzero(comp)
+        if ys0.min() <= 2 or xs0.min() <= 2 or ys0.max() >= h - 3 or xs0.max() >= w - 3:
+            continue                    # cut by the photo's edge: its surround is partial (two walls), its plane a guess
+        inside = cv2.dilate(comp, np.ones((2 * PANE_FRAME + 1,) * 2, np.uint8))        # the pane and its frame
+        ring = (cv2.dilate(comp, np.ones((2 * (PANE_FRAME + PANE_RING) + 1,) * 2, np.uint8)) > 0) & (inside == 0)
+        coef = _plane_fit(inv, ring)
+        if coef is None:
             continue
-        out[cv2.dilate(comp, np.ones((3, 3), np.uint8)) > 0] = float(np.median(inv[ring]))
+        ys, xs = np.nonzero(inside)
+        plane = (coef[0] * xs + coef[1] * ys + coef[2]).astype(np.float32)
+        if (plane <= 0).any():
+            continue
+        band = (inside > 0)[ys, xs] & (comp == 0)[ys, xs]                 # the frame: it must lie on that wall
+        own = inv[ys[band], xs[band]]
+        if own.size and float(np.median(np.abs(plane[band] - own) / np.maximum(own, 1e-6))) > PANE_FRAME_TOL:
+            continue                    # not set in that wall (glass standing in the room, a mirror on another wall)
+        out[ys, xs] = plane
+    return (1.0 / np.maximum(out, 1e-6)).astype(np.float32)
+
+
+def flatten_sky_extras(z: np.ndarray, sky: np.ndarray) -> np.ndarray:
+    """Depth z with what is thin against the sky - wires, cable bundles, the blobs where they cross, aerials - given
+    the depth behind it (user review 2026-12-15: no depth on wires). The thin-structure pass (flatten_thin) misses
+    a cable bundle the depth model has blurred wider than THIN_FRAC; here near structures up to SKY_THIN_FRAC wide
+    are opened away where the sky is near. A pole or a chimney, wider, keeps its depth."""
+    h, w = z.shape
+    k = max(THIN_MIN_PX, int(round(SKY_THIN_FRAC * w))) * 2 + 1
+    inv = (1.0 / np.maximum(z, 1e-6)).astype(np.float32)
+    opened = cv2.morphologyEx(inv, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    near_sky = cv2.dilate((sky > 0).astype(np.uint8), np.ones((k, k), np.uint8)) > 0
+    thin = ((inv - opened) > THIN_DROP * np.maximum(inv, 1e-6)) & near_sky
+    thin = cv2.dilate(thin.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    inv = np.where(thin, np.minimum(inv, np.maximum(opened, 1e-6)), inv)
+    return (1.0 / np.maximum(inv, 1e-6)).astype(np.float32)
+
+
+def smooth_soft(z: np.ndarray, soft: np.ndarray) -> np.ndarray:
+    """Depth z smoothed within each fabric (soft: int id map, 0 none - a duvet, a throw, pillows, towels, curtains,
+    a rug). The depth model reads a fold, a stripe or a knit as relief and the throw rippled as the camera slid
+    (Bella Vista 2026-12-15); a fabric is one smooth surface. Its outline keeps its own depth step."""
+    ids = [i for i in np.unique(soft) if i > 0]
+    if not ids:
+        return z
+    h, w = z.shape
+    sg = max(2.0, SOFT_SIGMA_FRAC * w)
+    inv = (1.0 / np.maximum(z, 1e-6)).astype(np.float32)
+    out = inv.copy()
+    for i in ids:
+        m = (soft == i).astype(np.float32)
+        if m.sum() < 0.001 * z.size:
+            continue
+        num = cv2.GaussianBlur(inv * m, (0, 0), sg)
+        den = cv2.GaussianBlur(m, (0, 0), sg)
+        inner = cv2.erode((soft == i).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        out[inner] = num[inner] / np.maximum(den[inner], 1e-3)
     return (1.0 / np.maximum(out, 1e-6)).astype(np.float32)
 
 
@@ -181,14 +260,17 @@ def band_px(cap_px: float) -> int:
     return int(cap_px * 1.5) + 6
 
 
-def save_depth(path: str, img: np.ndarray, inv_rel: np.ndarray, cap_px: float, pane: np.ndarray | None = None) -> list[str]:
+def save_depth(path: str, img: np.ndarray, inv_rel: np.ndarray, cap_px: float, masks: dict | None = None) -> list[str]:
     """The photo's depth (metric_depth of the model's relative inverse depth) and its background, at
     the working size."""
     z = L.metric_depth(inv_rel).astype(np.float32)
     if z.shape != img.shape[:2]:
         z = cv2.resize(z, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
     notes: list[str] = []
-    for name, step in (("flatten_panes", lambda a: a if pane is None else flatten_panes(a, pane)),
+    m = masks or {}
+    for name, step in (("flatten_panes", lambda a: a if m.get("pane") is None else flatten_panes(a, m["pane"])),
+                       ("flatten_sky_extras", lambda a: a if m.get("sky") is None else flatten_sky_extras(a, m["sky"])),
+                       ("smooth_soft", lambda a: a if m.get("soft") is None else smooth_soft(a, m["soft"])),
                        ("flatten_thin", lambda a: flatten_thin(a)), ("straighten_lines", lambda a: straighten_lines(img, a))):
         try:                                   # a refinement that cannot run (a library difference) leaves the depth as it was:
             z = step(z)                        # the shot still gets its depth effect, and the cause is in the warnings
@@ -239,7 +321,8 @@ class ShotDepthWarp:
             if one > 1e-9:
                 self.T = u * (cap_px * w / WORK_W) / one
         shift = float(np.abs(self.K @ self.T)[:2].max() * inv.max() + FWD_R * w * abs(self.T[2]) * inv.max())
-        r = max(1, int(np.ceil(NEAR_START_R * shift)))
+        self.shift_px = shift / self.s                         # (photo px) the most any pixel slides: render/frames keeps the
+        r = max(1, int(np.ceil(NEAR_START_R * shift)))          # window this far inside the photo
         self.inv_near = cv2.dilate(inv, np.ones((2 * r + 1,) * 2, np.float32))
         self._grid = None
 
@@ -263,21 +346,23 @@ class ShotDepthWarp:
     def _close_thin(self, col: np.ndarray, a: np.ndarray, up) -> tuple[np.ndarray, np.ndarray]:
         """A gap too thin to be a reveal (a roof's lip, a frame's rim, a wire that slid less than the surface it belongs to:
         the trailing line of user review 2026-12-15) is closed with the picture beside it, not the background fill: only
-        a gap wider than 2 x THIN_HOLE solve px shows the background."""
+        a gap wider than THIN_GAP_2160 (output px at 2160 p) shows the background."""
         hole = (a < 0.5).astype(np.uint8)
-        k = np.ones((2 * THIN_HOLE + 1,) * 2, np.uint8)
+        # (sized in output px at 2160 p, so a 4K frame closes the same gaps as the 1080 p frame it was tuned on)
+        r = max(1, int(round(THIN_GAP_2160 * min(col.shape[:2]) / 2160.0 / SOLVE_STEP / 2)))
+        k = np.ones((2 * r + 1,) * 2, np.uint8)
         thin = hole & ~cv2.dilate(cv2.erode(hole, k), k)
         if not thin.any():
             return col, a
         m = up(cv2.dilate(thin, np.ones((3, 3), np.uint8)).astype(np.float32))[..., None] > 0.01
         w = (~m).astype(np.float32)
-        r = 5 * THIN_HOLE * (col.shape[1] // max(1, a.shape[1])) + 1        # (reaches across the widest thin gap)
+        r = 5 * r * (col.shape[1] // max(1, a.shape[1])) + 1        # (reaches across the widest thin gap)
         num = cv2.boxFilter(col.astype(np.float32) * w, -1, (r, r))
         den = cv2.boxFilter(w[..., 0], -1, (r, r))[..., None]
         col = np.where(m & (den > 0.05), np.clip(num / np.maximum(den, 0.05) + 0.5, 0, 255), col).astype(np.uint8)
         return col, np.where(thin > 0, 1.0, a).astype(np.float32)
 
-    def draw(self, crop: np.ndarray, fr: float, ow: int, oh: int, live=None) -> np.ndarray:
+    def draw(self, crop: np.ndarray, fr: float, ow: int, oh: int, live=None, reveal: list | None = None) -> np.ndarray:
         """The frame for framing `crop` (output px -> photo px) at fractional frame fr. live: the photo as
         drawn this frame (sky, motion regions), at photo px. The depth is solved on a grid SOLVE_STEP
         output px apart and its maps interpolated up (the photo's depth is far coarser than a 4K frame;
@@ -301,11 +386,15 @@ class ShotDepthWarp:
         nx, ny, n_ok = self._solve(self.inv, qx, qy, kt, self.inv_near)
         fx, fy, f_ok = self._solve(self.inv, qx, qy, kt)
         px, py = np.where(n_ok, nx, fx), np.where(n_ok, ny, fy)
+        if reveal is not None:                                   # (depth_check: drawn from beyond the photo's edge)
+            reveal.append((px < -0.5) | (py < -0.5) | (px > self.w - 0.5) | (py > self.h - 0.5))
         a = (n_ok | f_ok).astype(np.float32)
         col = cv2.remap(live, up(px * s), up(py * s), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         if a.min() >= 1.0:
             return col
         col, a = self._close_thin(col, a, up)
+        if reveal is not None:                                   # (depth_check: where the background fill shows, solve grid)
+            reveal.append(a < 0.5)
         if a.min() >= 1.0:
             return col
         bx, by, _ = self._solve(self.binv, qx, qy, kt)

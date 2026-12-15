@@ -93,12 +93,13 @@ def _depth_all(depth, rgbs: list) -> list:
     return out
 
 
-def _pane_masks(settings, ims: list, warnings: list) -> list:
-    """One mask per photo of its glass (windows, mirrors: depthwarp.PANE_LABELS), the segmenter's own classes; None where
-    it cannot be had (the depth effect then runs as before, one warning). TOUR_PANE_FLAT=0 turns it off."""
+def _scene_masks(settings, ims: list, warnings: list) -> list:
+    """Per photo, from the segmenter's own classes (one OneFormer pass each): {"pane": its glass (windows, mirrors),
+    "sky", "soft": an id map of its fabrics} (depthwarp.PANE_LABELS / SOFT_LABELS) - or None where it cannot be had
+    (the depth effect then runs without them, one warning). TOUR_PANE_FLAT=0 turns it off."""
     if os.environ.get("TOUR_PANE_FLAT", "1") == "0":
         return [None] * len(ims)
-    from tour_worker.parallax.depthwarp import PANE_LABELS
+    from tour_worker.parallax.depthwarp import PANE_LABELS, SOFT_LABELS
     try:
         from tour_worker.jobs.segment import get_segmenter
         seg = get_segmenter(settings)
@@ -109,9 +110,15 @@ def _pane_masks(settings, ims: list, warnings: list) -> list:
     for im in ims:
         try:
             _, ids, info = seg.panoptic(im)
-            want = {s["id"] for s in info if seg.id2label.get(s["label_id"]) in PANE_LABELS}
-            m = np.isin(ids, list(want)).astype(np.uint8) if want else None
-            out.append(None if m is None else cv2.resize(m, (im.shape[1], im.shape[0]), interpolation=cv2.INTER_NEAREST))
+            size = (im.shape[1], im.shape[0])
+            lab = {s["id"]: seg.id2label.get(s["label_id"]) for s in info}
+
+            def mask(names):
+                want = [i for i, n in lab.items() if n in names]
+                return cv2.resize(np.isin(ids, want).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) if want else None
+            soft = np.where(np.isin(ids, [i for i, n in lab.items() if n in SOFT_LABELS]), ids, 0).astype(np.int32)
+            out.append({"pane": mask(PANE_LABELS), "sky": mask(("sky",)),
+                        "soft": cv2.resize(soft, size, interpolation=cv2.INTER_NEAREST) if soft.any() else None})
         except Exception as e:  # noqa: BLE001
             warnings.append(f"pane_mask_failed:{type(e).__name__}:{str(e)[:100]}")
             out.append(None)
@@ -175,7 +182,7 @@ def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> di
                     drop(ims[i][0], RuntimeError("depth"))
             ims, invs = [ims[i] for i, _ in keep], [v for _, v in keep]
             t1 = time.time()
-            panes = _pane_masks(settings, [im for _, _, im in ims], warnings)
+            panes = _scene_masks(settings, [im for _, _, im in ims], warnings)
             steps["pane_s"] = time.time() - t1
             t1 = time.time()
             with ThreadPoolExecutor(max_workers=PREP_THREADS) as pool:

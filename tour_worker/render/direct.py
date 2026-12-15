@@ -145,6 +145,46 @@ def _lines_stay_straight(sws, warnings) -> None:
                             + ":".join(str(per.get(f, "-")) for f in (0, sw.n // 2, sw.n - 1)))
 
 
+def _reveals_stay_hidden(sws, warnings) -> None:
+    """Each depth-effect photo shot's visible background fill on its middle and last frame (render/depth_check.py;
+    Bella Vista review 2026-12-15, "the filling in"): a depth_check:shot:vis_px:mid:last line per shot. A shot whose
+    fill shows more than depth_check.VIS_PX is eased like a bending line (EASE_STEPS of the travel it has, after the
+    line check: depth_check_eased:shot:cap:from_vis), and drawn flat if no step hides it (depth_check_flat:shot).
+    TOUR_DEPTH_CHECK=0: not run."""
+    from tour_worker.render import depth_check as dc
+    from tour_worker.render import frames as fr
+    if not dc.ENABLED:
+        return
+
+    def check(sw):
+        try:
+            r = dc.shot_reveal(sw)
+            if r is None or r["vis_px"] <= dc.VIS_PX:
+                return sw, r, None, None, []
+            cap0 = float(fr.SHOT_PARALLAX_CAP.get(sw.shot.shot_id, sw._plan_par.cap_px))
+            for share in EASE_STEPS:
+                sw.set_parallax_cap(cap0 * share)
+                r2 = dc.shot_reveal(sw) if sw.par is not None else None
+                if r2 is not None and r2["vis_px"] <= dc.VIS_PX:
+                    return sw, r2, cap0 * share, None, [f"depth_check_eased:{sw.shot.shot_id}:{cap0 * share:.1f}px:from_{r['vis_px']}px"]
+            sw.set_parallax_cap(0)
+            return sw, None, 0.0, None, [f"depth_check_flat:{sw.shot.shot_id}:from_{r['vis_px']}px"]
+        except Exception as e:  # noqa: BLE001 - a check that cannot run is a warning, not a failed render
+            return sw, None, None, e, []
+    for sw, r, cap, e, notes in _per_shot(sws, check):
+        if e is not None:
+            warnings is not None and warnings.append(f"depth_check_failed:{sw.shot.shot_id}:{type(e).__name__}")
+            continue
+        if cap is not None:
+            fr.SHOT_PARALLAX_CAP[sw.shot.shot_id] = cap
+        if warnings is not None:
+            warnings.extend(notes)
+            if r is not None:
+                per = {f["frame"]: f["vis_px"] for f in r["frames"]}
+                warnings.append(f"depth_check:{sw.shot.shot_id}:{r['vis_px']}px:"
+                                + ":".join(str(per.get(f, "-")) for f in (sw.n // 2, sw.n - 1)))
+
+
 def blur_budget(sws, n: int, mb, warnings: list | None):
     """The plan's motion_blur, adjusted so blur adds at most BLUR_EXTRA_SHARE x n extra draws;
     deterministic (it depends on the plan only), so every render process draws the same frames."""
@@ -681,9 +721,10 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
         if warnings is not None:
             for b in built:
                 warnings.extend(b[1])
-    with stage("shot_checks"):                 # trees against walls, lines first/middle/last frame
+    with stage("shot_checks"):                 # trees against walls, lines first/middle/last frame, depth fill
         _trees_vs_walls(sws, warnings)
         _lines_stay_straight(sws, warnings)
+        _reveals_stay_hidden(sws, warnings)       # (after the lines: it eases from the travel the line check left)
     if photo_device is not None and any(hasattr(getattr(sw, "par", None), "homographies") for sw in sws):
         # the rigid-layer parallax drawer (method "layers") has no device version: its tour is drawn on the CPU
         warnings is not None and warnings.append("photo_gpu_unavailable:parallax_layers")

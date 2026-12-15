@@ -269,6 +269,7 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             "sky": _sky_report(plan, warnings),
             "motion": _motion_report(plan, warnings),
             "line_check": _line_report(warnings),
+            "depth_check": _depth_report(warnings),
             "timings": sw.result(),
             "error": None
         }
@@ -330,6 +331,26 @@ def _line_report(warnings: list | None) -> list[dict]:
                          "first_px": _num(first), "middle_px": _num(mid), "last_px": _num(last),
                          **action.pop(shot_id, {})})
     rows += [{"shot_id": k, "lines": None, "bend_px": None, **v} for k, v in action.items()]     # (flat: not measured again)
+    return rows
+
+
+def _depth_report(warnings: list | None) -> list[dict]:
+    """Per photo shot drawn with depth: its visible background fill (output px at 2160 p) on the middle and last frame
+    and what the render did about it (render/depth_check.py), from the render's own depth_check lines."""
+    rows, action = [], {}
+    for w in warnings or []:
+        if w.startswith("depth_check_eased:"):
+            _, shot_id, cap, was = w.split(":")
+            action[shot_id] = {"action": "eased", "cap_px": float(cap[:-2]), "was_vis_px": float(was[5:-2])}
+        elif w.startswith("depth_check_flat:"):
+            _, shot_id, was = w.split(":")
+            action[shot_id] = {"action": "flat", "cap_px": 0.0, "was_vis_px": float(was[5:-2])}
+    for w in warnings or []:
+        if w.startswith("depth_check:"):
+            _, shot_id, worst, mid, last = w.split(":")
+            rows.append({"shot_id": shot_id, "vis_px": float(worst[:-2]), "middle_px": _num(mid), "last_px": _num(last),
+                         **action.pop(shot_id, {})})
+    rows += [{"shot_id": k, "vis_px": None, **v} for k, v in action.items()]
     return rows
 
 
