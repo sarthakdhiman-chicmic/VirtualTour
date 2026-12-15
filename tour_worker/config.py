@@ -87,6 +87,9 @@ class Settings:
     # cut continuity (render/continuity.py): fail a render whose cuts break the limits (CONTINUITY_ENFORCE=1);
     # off: the cuts are reported (result "continuity") and each broken one is a warning
     continuity_enforce: bool = False
+    # music licence (client review 2026-12-11 item 11): a render whose track has no licence cleared for commercial
+    # use, with proof, fails (render/licence.py); MUSIC_LICENCE_REQUIRED=0: reported as a warning only
+    music_licence_required: bool = True
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -117,6 +120,7 @@ class Settings:
             scene_verify_hash=(env.get("SCENE_VERIFY_HASH") or "0").strip().lower() in ("1", "true", "yes"),
             photo_backend=(env.get("PHOTO_BACKEND") or "gpu").strip().lower(),
             continuity_enforce=env.get("CONTINUITY_ENFORCE", "") == "1",
+            music_licence_required=(env.get("MUSIC_LICENCE_REQUIRED") or "1").strip().lower() not in ("0", "false", "no"),
         )
 
     def segment_path(self) -> str:

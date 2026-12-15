@@ -119,6 +119,16 @@ def run_tour(request: dict, storage, workdir: str, settings: Settings | None = N
             return failure("cuts_out_of_limits", "cuts_out_of_limits: " + ", ".join(broken[:20]))
         warnings_cuts = broken
 
+        # music licence (client review 2026-12-11 item 11): no cleared licence with proof, no render
+        from tour_worker.render.licence import licence_problem
+        lic_problem = licence_problem(plan)
+        if lic_problem and getattr(settings, "music_licence_required", True):
+            track = getattr(plan.music, "uri", None) or "the track"
+            return failure("music_licence", f"{lic_problem}: {track} has no licence cleared for commercial use "
+                                            "with proof (MUSIC_LICENCE_REQUIRED=0 renders it with a warning)")
+        if lic_problem:
+            warnings_cuts = list(warnings_cuts) + [lic_problem]
+
         # required (it defaulted to "s3://dummy/out/" before 2026-10: a render nobody could find)
         output_prefix = request.get("output_prefix")
         if not output_prefix:

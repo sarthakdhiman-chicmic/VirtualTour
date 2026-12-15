@@ -29,7 +29,9 @@ class Storage:
 
 def _music_plan():
     p = _plan([_region()], version="1.5")
-    p["music"] = {"track_id": "t", "uri": MUSIC_URI, "sha256": "0" * 64, "end_s": 1.0, "synced": True}
+    p["music"] = {"track_id": "t", "uri": MUSIC_URI, "sha256": "0" * 64, "end_s": 1.0, "synced": True,
+                  "licence": {"licence_id": "l", "provider": "p", "licence_type": "commercial_automated_video",
+                              "commercial_use": True, "proof_uri": "s3://b/licences/l.pdf"}}
     p["provenance"]["plan_hash"] = compute_plan_hash(p)
     return p
 

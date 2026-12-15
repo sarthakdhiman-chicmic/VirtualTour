@@ -15,7 +15,8 @@ over the MEASURE_S at each end of the shot's visible part (a fade's overlap excl
 Each cut (shot k -> k+1, a hard cut) is checked against LIMITS:
   speed     incoming within 25% of outgoing (max / min <= SPEED_RATIO); both ends still is a
             "stopped" cut (the camera halts at the cut)
-  direction the lateral direction turns by at most MAX_TURN_DEG; forward never meets backward
+  direction the motion turns by at most MAX_TURN_DEG - lateral turns, and sideways into forward or back
+            (item 10, 2026-12-11); forward never meets backward
             (a push-in into a pull-out). Either is allowed at a change of part of the home,
             recorded on the incoming shot (Shot.cut_reason; reported as the row's "reset")
   easing    a move planned for continuous cuts (it has path_s) never eases into or out of a cut: ease_in
@@ -148,12 +149,25 @@ def shot_ends(plan, k: int, timeline: list[dict]) -> tuple[Motion | None, Motion
 # the cuts
 # --------------------------------------------------------------------------------------------
 
-def _turn_deg(a: Motion, b: Motion) -> float | None:
-    """Lateral direction change, degrees; None when either end has no lateral motion to speak of."""
-    if a.lateral < max(STILL, SIGNIFICANT * a.speed) or b.lateral < max(STILL, SIGNIFICANT * b.speed):
+def turn_between(a: Motion, b: Motion, significant: float = SIGNIFICANT) -> float | None:
+    """Direction change across a cut, degrees; None when either end is still. The larger of:
+      - the lateral turn (both ends moving sideways or up / down by `significant` of their speed), and
+      - the turn of the whole motion, lateral and forward together (client review 2026-12-11 item 10: "a
+        sideways-to-forward or sideways-to-back change counts as a 90 degree turn" - a slide cut into a
+        pull-back passed when only the lateral parts were compared)."""
+    if a.speed < STILL or b.speed < STILL:
         return None
-    d = abs(math.degrees(math.atan2(b.y, b.x) - math.atan2(a.y, a.x))) % 360
-    return min(d, 360 - d)
+    turns = []
+    if a.lateral >= max(STILL, significant * a.speed) and b.lateral >= max(STILL, significant * b.speed):
+        d = abs(math.degrees(math.atan2(b.y, b.x) - math.atan2(a.y, a.x))) % 360
+        turns.append(min(d, 360 - d))
+    cos = (a.x * b.x + a.y * b.y + a.f * b.f) / (a.speed * b.speed)
+    turns.append(math.degrees(math.acos(max(-1.0, min(1.0, cos)))))
+    return max(turns)
+
+
+def _turn_deg(a: Motion, b: Motion) -> float | None:
+    return turn_between(a, b)
 
 
 def _axial_reversal(a: Motion, b: Motion) -> bool:

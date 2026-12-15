@@ -373,5 +373,5 @@ def test_cut_cost_keeps_the_direction_and_allows_a_reset_between_parts_of_the_ho
     assert c(right, right) > 0 and c(fwd, fwd) > 0                 # carried on
     assert c(right, left) <= -TURN_PENALTY                         # a reversal
     assert c(fwd, back) < 0                                        # push-in into pull-out
-    assert c(right, fwd) == 0                                      # a sideways move may go forward
+    assert c(right, fwd) <= -TURN_PENALTY                          # sideways into forward is a 90 deg turn (review 2026-12-11 item 10)
     assert c(right, left, "exterior", "interior") == 0             # a change of part of the home

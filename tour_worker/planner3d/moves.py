@@ -431,20 +431,13 @@ CUT_SIGNIFICANT = 0.2
 
 
 def cut_test(a, b) -> tuple[float | None, bool]:
-    """(lateral turn in degrees or None, forward-back reversal) across a cut from exit a to entry b,
+    """(direction turn in degrees or None, forward-back reversal) across a cut from exit a to entry b,
     as render/continuity.py measures them, with CUT_SIGNIFICANT in place of its SIGNIFICANT."""
-    from tour_worker.render.continuity import STILL
-
-    def side(m):
-        return m.lateral >= max(STILL, CUT_SIGNIFICANT * m.speed)
+    from tour_worker.render.continuity import STILL, turn_between
 
     def axial(m):
         return abs(m.f) >= max(STILL, CUT_SIGNIFICANT * m.speed)
-    turn = None
-    if side(a) and side(b):
-        d = abs(math.degrees(math.atan2(b.y, b.x) - math.atan2(a.y, a.x))) % 360
-        turn = min(d, 360 - d)
-    return turn, axial(a) and axial(b) and (a.f > 0) != (b.f > 0)
+    return turn_between(a, b, CUT_SIGNIFICANT), axial(a) and axial(b) and (a.f > 0) != (b.f > 0)
 
 
 def _unit(mo):

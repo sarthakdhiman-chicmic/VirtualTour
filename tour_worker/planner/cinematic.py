@@ -159,7 +159,7 @@ ZOOM_SHARE = 1 / 5                  # at most this share of the tour's shots zoo
 # zoom out in [a] single scene"): a room's second zoom-led move costs, more if it zooms the other way
 ZOOM_ROOM_AGAIN = 2.0
 ZOOM_ROOM_FLIP = 6.0
-ZOOM_OVER_PENALTY = 5.0          # above any fit bonus: the share is a cap, not a preference
+ZOOM_OVER_PENALTY = 20.0         # above any fit bonus and the cut penalties: the share is a cap, not a preference
 ZOOM_RUN_PENALTY = 6.0
 ZOOM_IN_VARIANTS = {"aerial_approach"}  # every other variant ends wider than it starts
 COMPOUND_VARIANTS = {"arc"}
