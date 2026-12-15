@@ -1,7 +1,7 @@
 # Progress
 
 Checkpoint: 2026-11-26, branch `feat/splat-tours` (the current pipeline, pushed). The client review of
-2026-11-20 (23 items) is answered item by item below; departures from it are ADRs 0001-0006. Update this file
+2026-11-20 (23 items) is answered item by item below; departures from it are ADRs 0001-0006; ADRs 0007-0009 record the 2026-12 changes (clean openings, one look, trees vs walls). Update this file
 at each checkpoint: what changed, what is decided, what is open. How to run and call the worker
 is in README.md.
 
@@ -42,7 +42,7 @@ Renders are byte-identical for a given plan. Every result carries per-stage timi
 | Renderer design doc (`docs/renderer.md`) | Not started | - |
 | Social / vertical exports | Parked (vertical framing, 2026-11-05) | - |
 | Drone clips (3D, entry / rear) | Built; off in this delivery (ADR 0005) | `render/clip.py` |
-| Depth parallax for photo tours (item 10) | Built, parked: layers tear at segmentation boundaries (ADR 0002; `PARALLAX_ENABLED=1` turns it on) | `parallax/` |
+| Depth parallax for photo tours (items 10, 1, 2) | Per-pixel, on by default, GPU twin (ADR 0002); opens at zero displacement, 32 px cap, thin structures one depth, per-shot line check (ADR 0007). Not yet confirmed on a pod render | `parallax/`, `render/line_check.py` |
 | True 4K source (item 11): original uploads, source size and enlargement per shot, smaller sources flagged | Done | `io/images.py`, `planner/planner.py` |
 | Music library (item 20): the backend resolves the request's track to the licensed library; the licence is recorded in the plan | Done (backend change pending commit) | `planner/music_sync.py`, backend `music/` |
 
@@ -85,7 +85,7 @@ pod's 14 CPUs (the A100 has no hardware encoder).
   flight through the doors (ADR 0006). Room types come from the planner (`scene_label`), never by hand.
 - Transitions are hard cuts on the music; a fade only daylight <-> twilight; no zoom punches.
 - Departures from the client's 2026-11-20 review need the client's written approval and an ADR
-  (`docs/adr/`): 0001 segmentation, 0002 parallax parked, 0003 pool fittings / spa, 0004 fire,
+  (`docs/adr/`): 0001 segmentation, 0002 depth parallax (parked, then per-pixel), 0003 pool fittings / spa, 0004 fire,
   0005 no drone clips, 0006 3D room changes and the lens limit.
 - Beat sync: librosa, not aubio. Any sync change must pass `tools/music/sync_regression.py
   --compare tools/music/sync_baseline.json` (but see Open: the baseline is stale).
@@ -102,7 +102,7 @@ pod's 14 CPUs (the A100 has no hardware encoder).
   with no ceiling (the Home Scan) ~14 min - most rendered candidates fail the void check; needs a
   cheap pre-estimate of unscanned views so they are rendered last. Maths threads are capped
   (`tour_worker/__init__.py`).
-- Depth parallax (ADR 0002): resume after the delivery.
+- Depth parallax / clean openings / one look / trees vs walls (ADR 0002, 0007-0009): built; confirm on a pod photo tour (line_check rows, look_exception warnings, tree ratios).
 - The sync regression baseline has failed since the client length rules (1d70034): photo-tour
   cases went 2 -> 21 cuts after a harder sound, drops cut 18/18 -> 15/18. Decide the trade-off
   before re-saving the baseline.
@@ -144,7 +144,7 @@ merged repo (10 shots, 9 of 9 cuts within limits, the primary bedroom entered by
 | 7 | Motion blur on | Done: 180 deg, from 1 px/frame, CPU and GPU paths | render warnings `motion_blur_budget` |
 | 8 | Transitions | Done: cuts; fade only daylight <-> twilight | `planner/transitions.py` |
 | 9 | Shot length | Done: shorten to a hit, never below 3 s | `planner/lengths.py` |
-| 10 | Depth on photo tours | Built, parked (ADR 0002) | `parallax/` |
+| 10 | Depth on photo tours | Built, on by default; zero-start + line check (ADR 0002, 0007); pod render pending | `parallax/` |
 | 11 | True 4K source | Done: source size / enlargement in the plan, smaller sources flagged | plan `source`, `enlargement`, `source_below_output` |
 | 12 | One wind per shot | Done | render result `sky` (wind, cloud speed) |
 | 13 | Water stays on the water | Done for tile / coping / walls; fittings ripple, spa still (ADR 0003) | - |

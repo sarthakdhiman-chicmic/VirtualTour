@@ -1,0 +1,41 @@
+# ADR 0007: Every shot opens clean - zero-start depth effect, one depth per structure, line check
+
+- **Status:** Implemented 2026-12-14 (client review 2026-12 item 1). Not yet confirmed on a pod render; the
+  6 px limit below is our choice, not a client number.
+- **Date:** 2026-12-14
+- **Scope:** photo tours (`tour_worker/parallax/depthwarp.py`, `depthwarp_gpu.py`, `shot.py`,
+  `planner/config.py`, `render/line_check.py`, `render/direct.py`, `jobs/render.py`).
+
+## Context
+
+The client's frames showed the depth effect strongest on a shot's first frame, with bent mullions, cords and
+door frames. Cause: the drawers displaced each pixel by `T * (progress - 0.5)`, so a shot began already
+displaced by -T/2 and ended at +T/2; it passed through zero only mid-shot.
+
+## Decision
+
+- **Zero start.** Displacement is `T * progress`: nothing at frame 0 (the photo's own viewpoint), full `T` at the end.
+  `T` is scaled so near-far disparity equals `parallax_cap_px` (default 48 -> **32 px**, 1920-wide basis).
+- **Thin structures take their surface's depth.** Prepared depth (`DEPTH_VERSION d3`, new cache name) is
+  flattened under a grey opening (`flatten_thin`), then each long detected line (>= 12% of the width) gets one
+  robust affine fit of depth along it (`straighten_lines`).
+- **Fill from the far side only.** The revealed strip takes the colour of the nearest pixel outside it that is at
+  >= 85% of the far depth (Telea inpaint only when there is none).
+- **Check.** `render/line_check.py` measures long lines on the first, middle and last frame of every depth-effect
+  shot: each sampled point moves by its own depth, a straight line is fitted, bend = largest deviation (output
+  px at 2160 p). A line bending over `TOUR_LINE_BEND_PX` (**6.0**, about a baluster / mullion width at 4K) fails
+  the render (`line_bend`); `TOUR_LINE_CHECK_FAIL=0` makes it a warning, `TOUR_LINE_CHECK=0` turns it off. The
+  render result carries a per-shot `line_check` report (lines, bend, first / middle / last).
+
+## Consequences
+
+- First frame has 0.0 px bend by construction; local photos stayed within about 3-4 px at the last frame, with
+  two known outliers (a pendant cord through a metal cap; a window-frame edge sitting on a depth step).
+- The depth effect is weaker than before at the same setting (32 px, not 48); raise `parallax_cap_px` only with
+  the line check passing.
+- The check costs about 0.2 s a shot and runs on every shot in parallel (item 14).
+
+## Alternatives considered
+
+- **Pixel-matching the lines between frames.** Dropped: it locked onto the wrong curtain fold or cord.
+- **Segmentation layers to hold structure.** Parked for tearing (ADR 0002).
