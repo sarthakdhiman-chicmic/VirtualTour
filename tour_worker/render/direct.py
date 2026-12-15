@@ -79,7 +79,28 @@ def _trees_vs_walls(sws, warnings) -> None:
     from tour_worker.render import tree_check as tc
     def check(sw):
         trees = [r for r in sw.regions if r.effect == "canopy_flutter"]
-        return [] if not trees else [(sw, row) for row in tc.tree_vs_static(sw, trees)]
+        if not trees:
+            return []
+        rows = tc.tree_vs_static(sw, trees)
+        # The walls carry the depth effect's own motion, so a tree that cleared its travel floor can still stand
+        # under RATIO_MIN x them. Strengthen it to the ratio (within TREE_BOOST_MAX x the plan's amplitude) and
+        # measure again; one that still falls short fails below. The extra is kept for the drawing (fr.TREE_EXTRA).
+        short = [r for r, row in zip(trees, rows) if row["ratio"] < tc.RATIO_MIN]
+        for _ in range(2 if short else 0):
+            for r in short:
+                row = rows[trees.index(r)]
+                have = r.amp / max(1e-9, getattr(r, "amp_plan", r.amp))
+                k = min(fr.TREE_BOOST_MAX / have, tc.RATIO_MIN * 1.1 / max(row["ratio"], 0.05))
+                if k > 1.001:
+                    r.amp *= k
+                    key = (sw.shot.shot_id, r.spec.id)
+                    fr.TREE_EXTRA[key] = fr.TREE_EXTRA.get(key, 1.0) * k
+                    sw.motion_px[r.spec.id] = fr.region_motion_px(sw, r)
+            rows = tc.tree_vs_static(sw, trees)
+            short = [r for r, row in zip(trees, rows) if row["ratio"] < tc.RATIO_MIN]
+            if not short:
+                break
+        return [(sw, row) for row in rows]
     for rows in _per_shot(sws, check):
         for sw, row in rows:
             if warnings is not None:
@@ -643,6 +664,8 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
         raise WorkerError("scene_render_failed", "a 3D plan needs its scene renderer")
     if getattr(splat, "stage_s", None) is not None:    # the renderer is cached across jobs: this job's stages only
         splat.stage_s.clear()
+    from tour_worker.render import frames as _fr
+    _fr.TREE_EXTRA.clear()                     # (this tour's only: shot and region ids repeat between tours)
     with stage("shot_setup"):                  # every photo loaded, looked, its depth and masks read
         def setup(job):
             shot, t = job

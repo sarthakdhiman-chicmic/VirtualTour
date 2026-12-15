@@ -151,6 +151,7 @@ BOOST_HEADROOM = 1.1            # a little over the floor (the probe is a sample
 TREE_FLOOR_X = 2.5
 TREE_BOOST_MAX = 9.0
 TREE_NO_LEAVES_PX = 0.5
+TREE_EXTRA: dict = {}           # (shot_id, region_id) -> extra strengthening the tree-vs-walls check asked for (render/direct.py)
 TREE_HEADROOM = 1.15           # a little over the travel floor (the probe is a sample)
 TREE_MIN_LEAF_SHARE = 0.005     # of the photo: a smaller crown (Turkey Trot's patio speck, 0.2 %) is too small to read, and is dropped
 TREE_FAIL = os.environ.get("TOUR_TREE_MOTION_FAIL", "1").lower() not in ("0", "false", "no", "off")
@@ -266,6 +267,7 @@ class ShotWarp:
             low = TREE_NO_LEAVES_PX * min(self.ow, self.oh) / 1080 if tree else NEAR_MISS * floor
             cap = TREE_BOOST_MAX if tree else BOOST_MAX
             amp0 = r.amp
+            r.amp_plan = amp0
             if r.effect in BOOST_EFFECTS and low <= px < floor and px > 0:
                 k = min(cap, BOOST_HEADROOM * floor / px)
                 r.amp *= k
@@ -303,6 +305,13 @@ class ShotWarp:
                 keep.append(r)
             else:
                 region_warnings.append(f"motion_region_dropped:{shot.shot_id}:{r.spec.id}:faint_{px:.1f}px")
+        self.tree_boost = {}                       # region id -> the strengthening so far (x the plan's amplitude)
+        for r in keep:
+            if r.effect == "canopy_flutter":
+                k = TREE_EXTRA.get((shot.shot_id, r.spec.id), 1.0)       # asked for by the walls check (render/direct.py)
+                if k > 1.0:
+                    r.amp *= k
+                    self.motion_px[r.spec.id] = region_motion_px(self, r)
         self.regions = keep
         if warnings is not None:
             warnings.extend(region_warnings)
