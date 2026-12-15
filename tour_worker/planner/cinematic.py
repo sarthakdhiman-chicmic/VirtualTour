@@ -127,6 +127,7 @@ SUIT = {
               "tilt_down": 1.5},
 }
 HERO_BONUS = 0.5
+REUSE_PENALTY = 1.0         # per use of the same move past its second in the tour
 PUSH_VARIANTS = {"pull_back", "slider", "crane", "pan"}
 NO_PUSH_CATEGORIES = {"aerial", "exterior", "final"}   # open on the house, end on the whole room
 # no bonus for alternating reveal / push for variety's sake (user 2026-10-16: each shot gets the
@@ -846,6 +847,8 @@ def select(cands: list[list[dict]]) -> list[dict]:
                     if c["variant"] == prev["variant"]:
                         s -= 2.5
                     if len(seq) > 1 and cands[i - 2][seq[-2]]["variant"] == c["variant"]:
+                        s -= 1.5
+                    if len(seq) > 2 and cands[i - 3][seq[-3]]["variant"] == c["variant"]:
                         s -= 1.0
                 if zoom_led(c):
                     if seq and zoom_led(cands[i - 1][seq[-1]]):
@@ -853,7 +856,9 @@ def select(cands: list[list[dict]]) -> list[dict]:
                     if uses.get("zoom", 0) + 1 > zoom_cap:
                         s -= ZOOM_OVER_PENALTY
                 s -= 1.0 * uses.get((c["variant"], c["d"]), 0)
-                s -= 1.5 * max(0, uses.get(c["variant"], 0) - 2)
+                # a move seen twice already costs; each further use more (user 2026-12-15: "the camera
+                # move is being reused")
+                s -= REUSE_PENALTY * max(0, uses.get(c["variant"], 0) - 1)
                 u = dict(uses)
                 u[(c["variant"], c["d"])] = u.get((c["variant"], c["d"]), 0) + 1
                 u[(c["variant"], c["mode"])] = u.get((c["variant"], c["mode"]), 0) + 1

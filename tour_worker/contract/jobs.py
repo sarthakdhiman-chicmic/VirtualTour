@@ -66,6 +66,7 @@ class PlanPhoto(BaseModel):
     photo_id: str = Field(min_length=1)       # the planner's id (scoring, segments, scenes keys)
     uri: str = Field(min_length=1)            # the canonical URI: the plan's image_uri, as hashed
     room_type: Optional[str] = None           # as chosen by the user at upload ("Living Room")
+    room_label: Optional[str] = None          # tells two rooms of one type apart ("Bedroom 2"); same label = same room
     staged: bool = False                      # virtually staged: the "Virtually Staged" label is drawn
 
 
@@ -107,6 +108,8 @@ class PlanOptions(BaseModel):
     max_total_s: float = Field(90.0, gt=0)    # the tour's ceiling, music sync included (the backend caps it at 90)
     max_bytes: Optional[int] = Field(None, gt=0)   # a platform's file-size limit (Instagram Reels: 100 MB)
     hevc: bool = False                        # also render an H.265 copy next to the H.264 master
+    # every photo plays (close-ups as room shots) and the tour fills max_total_s (user 2026-12-15)
+    walkthrough: bool = False
     photo_order: Literal["narrative", "manual"] = "narrative"   # manual: the photos' order in the request
     pacing: Optional[Literal["slow", "normal", "fast"]] = None   # 3-8 s shots (planner/config.py PACING); None: the preset's
     room_labels: Optional[RoomLabelsOption] = None   # room-name captions (absent: none)

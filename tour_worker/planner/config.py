@@ -21,6 +21,9 @@ class PlannerConfig(BaseModel):
     hero_shot_s: tuple[float, float] = (3.2, 5.0)
     target_total_s: float = 75.0        # "fill" only
     min_total_s: float = 60.0
+    # a walkthrough (options.walkthrough, user 2026-12-15): every photo plays, close-ups as room shots, and
+    # the tour fills max_total_s (room and hero shots stretch, up to their range's ceiling)
+    walkthrough: bool = False
     # continuous cuts (client review 2026-11-20, items 2-3; render/camera_path.ramp_profile): each
     # move runs at a steady pace over its shot plus cut_handle_s (with music) and the beat sync only
     # picks the cut inside it - no time warp; eased in on the tour's first shot and out on its last

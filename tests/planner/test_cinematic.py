@@ -153,7 +153,8 @@ def test_category_effects():
     assert res.cameras[0].type == "keyframe_path" and any(
         k.roll_deg for k in res.cameras[0].keyframes
     )
-    assert v[3] in ("pull_back", "pan", "tilt_up", "vertical_glide")  # bathroom table
+    from tour_worker.planner.cinematic import SUIT
+    assert v[3] in SUIT["bath"]  # bathroom table (which of its moves: the tour's variety decides)
     check_contract(shots, res)
 
 

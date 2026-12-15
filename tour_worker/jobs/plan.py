@@ -1,7 +1,7 @@
 """`tour_plan` job: a tour's photos -> photo scoring -> shot plan (the plan tour_render renders).
 
 Request:  {"job_type": "tour_plan", "job_id": ..., "listing_id": ...,
-           "photos": [{"photo_id", "uri", "room_type", "staged"?}], "image_urls"?: {uri: fetch URL},
+           "photos": [{"photo_id", "uri", "room_type", "room_label"?, "staged"?}], "image_urls"?: {uri: fetch URL},
            "segments"?: {photo_id: [region, ...] | None}, "scenes"?: {photo_id: summary | None},
            "music_track"?: {"track_id", "s3_uri", "sha256", "analysis"},
            "options"?: {"preset", "budget_blocked", "output_width", "output_height", "max_total_s",
@@ -138,7 +138,7 @@ def _planner_config(req: TourPlanRequest, **extra_fields):
         extra["parallax_cap_px"] = opts.parallax_cap_px
     return PlannerConfig(**extra, **extra_fields, pacing=opts.pacing or pre["pacing"],
                          output_width=opts.output_width, output_height=opts.output_height,
-                         max_total_s=opts.max_total_s, output_max_bytes=opts.max_bytes,
+                         max_total_s=opts.max_total_s, walkthrough=opts.walkthrough, output_max_bytes=opts.max_bytes,
                          output_hevc=opts.hevc, output_mls_copy=opts.mls_copy, parallax=opts.parallax,
                          output_room_labels=opts.room_labels.model_dump() if opts.room_labels else None,
                          output_branding=branding, voiceover=_voiceover(opts.voiceover))
@@ -272,7 +272,7 @@ def run_plan(request: dict, storage, workdir: str) -> dict:
 
     opts = req.options
     try:
-        report = score_photos(inputs)
+        report = score_photos(inputs, labels={p.photo_id: p.room_label for p in req.photos if p.room_label})
         warnings += [w for w in report.warnings if w.startswith("duplicate_photo:")]
         sw.lap("scoring")
         if opts.photo_order == "manual":           # drag-to-reorder: the request's order, not the narrative

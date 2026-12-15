@@ -22,10 +22,12 @@ def analyze(photos: list[PhotoInput], cfg: ScoringConfig | None = None,
 
 
 def score_photos(inputs: list[tuple[str, bytes, str | None]],
-                 cfg: ScoringConfig | None = None) -> ScoringReport:
-    """Score encoded photos: (photo_id, image bytes, room_type) each. CPU-bound (OpenCV).
+                 cfg: ScoringConfig | None = None, labels: dict[str, str] | None = None) -> ScoringReport:
+    """Score encoded photos: (photo_id, image bytes, room_type) each; labels: photo_id ->
+    room label, so two rooms of one type stay two rooms. CPU-bound (OpenCV).
     The backend's scoring_service._run_scoring, moved here with the tour_plan job."""
     from .imaging import photo_from_bytes
-    photos = [photo_from_bytes(photo_id, data, room_type=room_type)
+    labels = labels or {}
+    photos = [photo_from_bytes(photo_id, data, room_type=room_type, room_label=labels.get(photo_id))
               for photo_id, data, room_type in inputs]
     return analyze(photos, cfg or ScoringConfig())

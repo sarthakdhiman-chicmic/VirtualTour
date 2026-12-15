@@ -6,6 +6,9 @@ from .config import PlannerConfig
 from .scene_context import SceneContext
 
 
+WALK_SYNC_ROOM = 0.92      # a walkthrough is planned to this share of max_total_s; the sync fills the rest
+
+
 @dataclass
 class SelectedShot:
     photo_id: str
@@ -67,6 +70,7 @@ def allocate_content(
       - a close-up photo (scoring coverage "tight") is a detail shot (1.5-2.5 s) right after the
         room's first shot - at most one per room, never a room's only shot;
       - the opening and closing shots are hero length (the closing one at least final_shot_min_s);
+      - a walkthrough (cfg.walkthrough) plays every photo, close-ups as room shots, and fills max_total_s;
       - under min_total_s room and hero shots are stretched (up to their range's ceiling), never
         padded; over max_total_s detail shots go first, then other angles, then whole rooms."""
     from .lengths import ceiling_s, length_range, shot_length
@@ -84,9 +88,13 @@ def allocate_content(
         budget = cfg.room_base_s * room.screen_time_multiplier * pace * boost
         photos = [room.hero_photo_id] + [p.photo_id for p in room.photos
                                          if p.photo_id != room.hero_photo_id and p.photo_id not in low]
-        views = [pid for pid in photos if not _is_close(report, pid)] or photos[:1]
-        closes = [pid for pid in photos if pid not in views][:1]
-        n = max(1, min(len(views), 1 + cfg.max_detail_shots_per_room, int(budget // (cfg.room_shot_s * pace))))
+        if cfg.walkthrough:                       # every photo, close-ups as room shots
+            views = [room.hero_photo_id] + [p.photo_id for p in room.photos if p.photo_id != room.hero_photo_id]
+            closes, n = [], len(views)
+        else:
+            views = [pid for pid in photos if not _is_close(report, pid)] or photos[:1]
+            closes = [pid for pid in photos if pid not in views][:1]
+            n = max(1, min(len(views), 1 + cfg.max_detail_shots_per_room, int(budget // (cfg.room_shot_s * pace))))
         kind = "hero" if hero else "room"
         room_shots = []
         lead_s = 0.0
@@ -123,6 +131,20 @@ def allocate_content(
     def total():
         return sum(s.raw_duration for s in shots)
 
+    # a walkthrough aims under the cap (the music sync lengthens shots to its beats) and shortens
+    # every shot toward its type's floor before any photo is dropped
+    goal = cfg.max_total_s * WALK_SYNC_ROOM if cfg.walkthrough else cfg.max_total_s
+    if cfg.walkthrough:
+        from .lengths import floor_s
+        for _ in range(8):
+            free = [s for s in shots if s.raw_duration > floor_s(s.kind, cfg.pacing) + 1e-6]
+            over = total() - goal
+            if over <= 1e-6 or not free:
+                break
+            f = max(0.0, 1.0 - over / sum(s.raw_duration for s in free))
+            for s in free:
+                s.raw_duration = max(floor_s(s.kind, cfg.pacing), s.raw_duration * f)
+
     while total() > cfg.max_total_s and shots:
         drop = ([s for s in shots if s.kind == "detail"] or [s for s in shots if not s.is_lead])
         if drop:
@@ -137,7 +159,7 @@ def allocate_content(
     # room and hero shots stretch, up to their range's ceiling; detail shots stay short
     # (never past the tour's own ceiling: a 20 s Facebook Stories tour was trimmed to 20 s, then
     # stretched back toward 60 - SOW EX-02)
-    floor = min(cfg.min_total_s * min(1.0, pace), cfg.max_total_s)
+    floor = goal if cfg.walkthrough else min(cfg.min_total_s * min(1.0, pace), cfg.max_total_s)
     if shots and total() < floor:
         # every room / hero shot grows by the same factor (up to its range's ceiling, a boosted
         # exterior's x its boost): heroes stay longer than rooms, the tour does not even out
