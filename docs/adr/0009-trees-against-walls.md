@@ -23,20 +23,21 @@ client-facing render showed trees too strong, and neighbouring objects (railing 
   plan's base amplitude while the floor / travel boosts raised the amplitude afterwards (2-3.5x on Turkey Trot), so
   the sway outran the guard and dragged its neighbours. A tree's weights are now recomputed whenever its amplitude
   changes (`ShotWarp._reweight`, `region.raw`).
-- **Intensity.** The trees' floor is 1.5x the visible floor (6 px at 4K, was 2.5x = 10 px) and a tree is eased to
-  3x it (12 px at 4K; planned amplitudes had reached 22-34 px), never below its travel floor (3 px between frames
-  4 apart, which at 0.5 Hz needs about 11 px). Boosts stay capped at 9x. These numbers are ours, not the client's.
-- **Slow trees are kept.** A tree that sways at its floor but whose leaves travel under 3 px between frames (a tree
-  beside solid objects: the guard widens with the amplitude, so more amplitude gives no more travel - Turkey Trot s13,
-  8K listing s13) is kept, with `tree_motion_slow:<shot>:<tree>:travel_..` in the warnings, instead of failing the
-  tour. A tree that cannot reach even its on-screen floor still fails (`tree_motion_too_faint`).
+- **Intensity (revised again 2026-12-15, Bella Vista).** Trees are sized by their on-screen amplitude only: a floor of
+  1.5x the visible floor (6 px at 4K, was 2.5x = 10 px), strengthened toward it in up to 4 steps (the guard around solid
+  objects widens with the amplitude, so one step can fall short), and eased down to 3x it (12 px at 4K; planned
+  amplitudes had reached 22-34 px). **The travel between frames is measured and reported, not chased**: the loop that
+  raised a tree until its leaves travelled 3 px in 4 frames took a 0.5 Hz sway to 5-8x its planned amplitude (Bella Vista
+  s01: 11 -> 89 source px), froze wide halos around solid objects and sheared the leaves at their edges - the trees
+  looked worse. These numbers are ours, not the client's.
+- **Slow trees** are simply what a gentle sway measures; `tree_vs_walls` reports the travel and the ratio per tree.
 - **Walls ratio.** `tree_vs_walls` is still measured and reported per tree. It fails the render only with
   `TOUR_TREE_WALLS_FAIL=1` (default off): the ratio depends on the depth effect's own motion in the walls, and
   chasing it made trees too strong.
 
 ## Consequences
 
-- Trees sway about 11-12 px at 4K, evenly, and no longer drag railings and posts beside them. Not yet confirmed on
+- Trees sway about 6-12 px at 4K, evenly, and no longer drag railings and posts beside them. Not yet confirmed on
   a pod render.
 - The client's "clearly above the walls" is reported, not enforced; the Turkey Trot run measured 3.3-6.9x on
   flat shots.

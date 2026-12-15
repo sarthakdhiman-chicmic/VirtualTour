@@ -38,11 +38,14 @@ THIN_DROP = 0.04          # relative inverse-depth drop to the surround that mak
 LINE_FRAC = 0.12          # a line is long at this share of the width: its depth is made straight (straighten_lines)
 LINE_HALF = 3             # (WORK_W px) the band either side of a line that takes its straight depth
 LINE_STEP = 1             # (WORK_W px) between a line's depth samples
+THIN_HOLE = 3             # (solve-grid px) a gap narrower than 2x this between landed pixels is a rim parting, not a reveal
+SRC_CLEAR = 4             # (WORK_W px) the fill's colour comes from this far from the strip's edge, never the edge's own lip
+FILL_SIGMA = 1.5          # (WORK_W px) the far-side fill is smoothed this much, no more: it is seen beside edges
 FAR_SHARE = 0.85          # a background fill's source pixels are at least this x the far side's depth
 FWD_R = 0.35              # (of the width) the radius a forward move's parallax is measured at
 
 
-DEPTH_VERSION = "d3"       # the prepared depth's format (d3: thin structures flattened, long lines straightened, far-side-only background)
+DEPTH_VERSION = "d5"       # the prepared depth's format (d5: fill colour from clear of the edge; d4: fill kept sharp; d3: thin structures flattened, long lines straightened, far-side-only background)
 
 
 def depth_path(images: str, name: str) -> str:
@@ -123,12 +126,20 @@ def background(img: np.ndarray, z: np.ndarray, band: int, far_fill: bool = True)
         # 2026-12, item 1): each strip pixel takes the colour of the nearest pixel that is outside the strip and
         # at the far side's depth (>= FAR_SHARE x the farthest depth within the band), smoothed along the strip
         src = ~strip & (z >= FAR_SHARE * zmax)
+        # ... and not beside a depth edge: the depth model gives a thin bright lip (a roof's fascia, a frame's edge) the
+        # far side's depth, and its colour then streaked into the fill as white blobs along the edge (user review
+        # 2026-12-15): the colour is taken only from pixels SRC_CLEAR px clear of any depth edge
+        clear = cv2.erode(src.astype(np.uint8), np.ones((2 * SRC_CLEAR + 1,) * 2, np.uint8)) > 0
+        if clear.sum() >= 0.2 * src.sum():
+            src = clear
         if far_fill and src.any():
             from scipy import ndimage
             _, (iy, ix) = ndimage.distance_transform_edt(~src, return_indices=True)
             bg = img.copy()
             bg[strip] = img[iy[strip], ix[strip]]
-            soft = cv2.GaussianBlur(bg, (0, 0), max(1.0, band / 6))
+            # only a light smoothing (the far side's own grain stays): the earlier band/6 blur showed as a soft
+            # smeared band beside every edge the slide uncovered (user review 2026-12-15, "the filling in")
+            soft = cv2.GaussianBlur(bg, (0, 0), FILL_SIGMA)
             bg[strip] = soft[strip]
         else:
             bg = cv2.inpaint(img, strip.astype(np.uint8), 7, cv2.INPAINT_TELEA)
@@ -221,6 +232,23 @@ class ShotDepthWarp:
         ey = (py - r * kt[1]) / den - qy
         return px, py, (ex * ex + ey * ey) < RESIDUAL_PX * RESIDUAL_PX
 
+    def _close_thin(self, col: np.ndarray, a: np.ndarray, up) -> tuple[np.ndarray, np.ndarray]:
+        """A gap too thin to be a reveal (a roof's lip, a frame's rim, a wire that slid less than the surface it belongs to:
+        the trailing line of user review 2026-12-15) is closed with the picture beside it, not the background fill: only
+        a gap wider than 2 x THIN_HOLE solve px shows the background."""
+        hole = (a < 0.5).astype(np.uint8)
+        k = np.ones((2 * THIN_HOLE + 1,) * 2, np.uint8)
+        thin = hole & ~cv2.dilate(cv2.erode(hole, k), k)
+        if not thin.any():
+            return col, a
+        m = up(cv2.dilate(thin, np.ones((3, 3), np.uint8)).astype(np.float32))[..., None] > 0.01
+        w = (~m).astype(np.float32)
+        r = 5 * THIN_HOLE * (col.shape[1] // max(1, a.shape[1])) + 1        # (reaches across the widest thin gap)
+        num = cv2.boxFilter(col.astype(np.float32) * w, -1, (r, r))
+        den = cv2.boxFilter(w[..., 0], -1, (r, r))[..., None]
+        col = np.where(m & (den > 0.05), np.clip(num / np.maximum(den, 0.05) + 0.5, 0, 255), col).astype(np.uint8)
+        return col, np.where(thin > 0, 1.0, a).astype(np.float32)
+
     def draw(self, crop: np.ndarray, fr: float, ow: int, oh: int, live=None) -> np.ndarray:
         """The frame for framing `crop` (output px -> photo px) at fractional frame fr. live: the photo as
         drawn this frame (sky, motion regions), at photo px. The depth is solved on a grid SOLVE_STEP
@@ -247,6 +275,9 @@ class ShotDepthWarp:
         px, py = np.where(n_ok, nx, fx), np.where(n_ok, ny, fy)
         a = (n_ok | f_ok).astype(np.float32)
         col = cv2.remap(live, up(px * s), up(py * s), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if a.min() >= 1.0:
+            return col
+        col, a = self._close_thin(col, a, up)
         if a.min() >= 1.0:
             return col
         bx, by, _ = self._solve(self.binv, qx, qy, kt)

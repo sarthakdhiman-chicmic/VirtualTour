@@ -49,8 +49,16 @@ def _tour_looks(plan_dict: dict, stats: dict, tiers: dict, warnings: list) -> No
     hero = next((s["asset_id"] for s in shots if s.get("role") == "hero" and s["asset_id"] in interiors
                  and tiers.get(s["asset_id"]) == "living_room"), None) \
         or next((s["asset_id"] for s in shots if s.get("role") == "hero" and s["asset_id"] in interiors), None)
-    if hero is None:
-        return
+    if hero is None:                      # no interior hero (a tour whose heroes are exteriors): the first interior shot that
+        for s in shots:                   # is not a close-up is the reference - the tour still gets one look
+            if s["asset_id"] in interiors and s.get("role") != "close":
+                hero = s["asset_id"]
+                break
+        if hero is None:
+            hero = next((s["asset_id"] for s in shots if s["asset_id"] in interiors), None)
+        if hero is None:
+            return
+        warnings.append(f"look_reference:{hero}:no_interior_hero")
     looks = build_looks(stats, hero, {s["asset_id"] for s in shots} & interiors, warnings)
     if not looks:
         return

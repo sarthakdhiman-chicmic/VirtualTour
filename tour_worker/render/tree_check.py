@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 PAIR_GAP_FRAMES = 4            # the two frames of a pair (0.13 s: the flow's error grows with the camera's travel between them)
-PAIRS = 5                      # spread over the shot
+PAIRS = 3                      # spread over the shot (5 until 2026-12-15: each pair draws two 4K frames on the CPU - 60 s of the Bella Vista render)
 FLOW_LONG_SIDE = 960           # the flow is computed at this size, px scaled back to the output's
 STATIC_MARGIN = 0.02           # share of the short side: kept off the animated regions' edges
 STATIC_FLOOR_PX = 0.25         # at 1080p: a wall cannot be measured stiller than this (the ratio's denominator)

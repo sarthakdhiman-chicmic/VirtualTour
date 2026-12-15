@@ -268,61 +268,42 @@ class ShotWarp:
             # not dropped: the render fails (below), unless its mask has no leaves to move (trunk, hedge)
             low = TREE_NO_LEAVES_PX * min(self.ow, self.oh) / 1080 if tree else NEAR_MISS * floor
             cap = TREE_BOOST_MAX if tree else BOOST_MAX
-            amp0 = r.amp
+            amp0, px0 = r.amp, px
             if r.effect in BOOST_EFFECTS and low <= px < floor and px > 0:
-                k = min(cap, BOOST_HEADROOM * floor / px)
-                r.amp *= k
-                self._reweight(r)
-                px2 = region_motion_px(self, r)
-                if px2 >= floor:
-                    region_warnings.append(f"motion_region_boosted:{shot.shot_id}:{r.spec.id}:{k:.2f}x")
-                    self.motion_px[r.spec.id] = px = px2
-                else:
-                    r.amp /= k
-                    self._reweight(r)
-            tr = tfloor = 0.0
-            if tree and px >= floor:
-                # ... and its leaves must travel enough between two nearby frames to stand above the walls' residual
-                # (tree_check): the displacement from rest is not what a flow measure sees - a slow sway at 11 px
-                # travels half a pixel a frame
-                from tour_worker.render.tree_check import TRAVEL_PX, tree_travel_px
-                tfloor = TRAVEL_PX * min(self.ow, self.oh) / 2160
-                tr = tree_travel_px(self, r)
-                for _ in range(5):          # (the guard around solid objects widens with the amplitude, so the travel does
-                    if not 0 < tr < tfloor:  # not rise in step with it: strengthen, measure, again - up to TREE_BOOST_MAX x)
-                        break
-                    k = min(TREE_BOOST_MAX / max(1.0, r.amp / amp0), TREE_HEADROOM * tfloor / tr)
+                # strengthened to the floor; the guard around solid objects widens with the amplitude, so one step can fall
+                # short - up to 4 steps, never past the cap x the plan's amplitude. Short at the end: the plan's amplitude stays
+                for _ in range(4):
+                    k = min(cap / max(1.0, r.amp / amp0), BOOST_HEADROOM * floor / px)
                     if k <= 1.001:
                         break
                     r.amp *= k
                     self._reweight(r)
-                    tr = tree_travel_px(self, r)
                     px = region_motion_px(self, r)
-                    self.motion_px[r.spec.id] = px
-                # ... and not more than TREE_CAP_X x the floor: eased down, never past the floor
-                ceiling = TREE_CAP_X * floor / TREE_FLOOR_X
-                if px > ceiling:
-                    k = max(ceiling / px, floor / px)
-                    if tr:                                  # (the travel between frames falls with it: not under its floor)
-                        k = max(k, 1.05 * tfloor / tr)
-                    k = min(k, 1.0)
-                    r.amp *= k
+                    if px >= floor:
+                        break
+                if px >= floor:
+                    region_warnings.append(f"motion_region_boosted:{shot.shot_id}:{r.spec.id}:{r.amp / amp0:.2f}x")
+                else:
+                    r.amp, px = amp0, px0
                     self._reweight(r)
-                    px = region_motion_px(self, r)
-                    self.motion_px[r.spec.id] = px
-                    if tr:
-                        tr = tree_travel_px(self, r)
-                    region_warnings.append(f"motion_region_eased:{shot.shot_id}:{r.spec.id}:{k:.2f}x")
+                self.motion_px[r.spec.id] = px
+            if tree and px > TREE_CAP_X * floor / TREE_FLOOR_X:
+                # a tree is not made to move more than TREE_CAP_X x the floor (12 px at 4K): eased down, never under the
+                # floor. (The travel between frames is measured and reported - render/tree_check.py - but not chased with
+                # amplitude: at a 0.5 Hz sway 3 px of travel took 5-8x the planned amplitude, 2026-12-15.)
+                k = max(TREE_CAP_X * floor / TREE_FLOOR_X / px, floor / px)
+                r.amp *= k
+                self._reweight(r)
+                px = region_motion_px(self, r)
+                self.motion_px[r.spec.id] = px
+                region_warnings.append(f"motion_region_eased:{shot.shot_id}:{r.spec.id}:{k:.2f}x")
             if tree:
                 self.tree_floor_px = floor
                 if px >= floor:
-                    region_warnings.append(f"tree_motion:{shot.shot_id}:{r.spec.id}:{px:.1f}px:floor_{floor:.1f}px:travel_{tr:.1f}px")
-                    if tr < tfloor:           # sways at its floor but little between frames: a tree beside solid objects (the guard
-                        region_warnings.append(f"tree_motion_slow:{shot.shot_id}:{r.spec.id}:travel_{tr:.1f}px_of_{tfloor:.1f}px")
+                    region_warnings.append(f"tree_motion:{shot.shot_id}:{r.spec.id}:{px:.1f}px:floor_{floor:.1f}px:travel_in_walls_check")
                 elif px >= low and TREE_FAIL and float((r.feather > 0).mean()) >= TREE_MIN_LEAF_SHARE:
                     raise WorkerError("tree_motion_too_faint",
-                                      f"shot {shot.shot_id} tree {r.spec.id} moves {px:.1f} px on screen, {tr:.1f} px between frames "
-                                      f"(needs {floor:.1f} and {tfloor:.1f} px)")
+                                      f"shot {shot.shot_id} tree {r.spec.id} moves {px:.1f} px on screen (needs {floor:.1f} px)")
             # fire lives mostly in its light (2026-10-21): the displacement floor does not apply
             if r.effect == "fire_flicker" or px >= floor:
                 keep.append(r)
