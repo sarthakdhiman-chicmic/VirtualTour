@@ -32,13 +32,13 @@ ENABLED = os.environ.get("TOUR_LINE_CHECK", "1") != "0"
 
 def detect_lines(gray: np.ndarray, min_len: float) -> list[tuple[float, float, float, float]]:
     """Long straight segments (x0, y0, x1, y1) of an 8-bit image."""
+    def rows(a):                  # OpenCV 4 returns (N, 1, 4), OpenCV 5 (N, 4): one row of four a segment, either way
+        return [] if a is None else [tuple(float(v) for v in r) for r in np.asarray(a, dtype=np.float64).reshape(-1, 4)]
     try:
-        segs = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)[0]
-        out = [tuple(float(v) for v in s[0]) for s in (segs if segs is not None else [])]
+        out = rows(cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)[0])
     except Exception:  # noqa: BLE001 - a build without LSD: probabilistic Hough on the edges
         edges = cv2.Canny(gray, 60, 160)
-        got = cv2.HoughLinesP(edges, 1, np.pi / 180, 80, minLineLength=int(min_len), maxLineGap=4)
-        out = [tuple(float(v) for v in s[0]) for s in (got if got is not None else [])]
+        out = rows(cv2.HoughLinesP(edges, 1, np.pi / 180, 80, minLineLength=int(min_len), maxLineGap=4))
     return [s for s in out if np.hypot(s[2] - s[0], s[3] - s[1]) >= min_len]
 
 

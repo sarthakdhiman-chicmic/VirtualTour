@@ -117,7 +117,7 @@ def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> di
         return im
 
     def drop(name, e):
-        warnings.append(f"enhancement_dropped:{name}:parallax:error_{type(e).__name__}")
+        warnings.append(f"enhancement_dropped:{name}:parallax:error_{type(e).__name__}:{str(e)[:120]}")
 
     done = 0
     if todo:
@@ -154,7 +154,7 @@ def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> di
                 futs = [(n, pool.submit(save_depth, out, im, inv, float(par.cap_px))) for (n, out, im), inv in zip(ims, invs)]
                 for n, f in futs:
                     try:
-                        f.result()
+                        warnings.extend(f"{x}:{n}" for x in (f.result() or []))
                         done += 1
                     except Exception as e:  # noqa: BLE001
                         drop(n, e)

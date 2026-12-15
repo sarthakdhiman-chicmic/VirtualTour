@@ -108,7 +108,7 @@ def straighten_lines(img: np.ndarray, z: np.ndarray) -> np.ndarray:
     return (1.0 / np.maximum(out, 1e-6)).astype(np.float32)
 
 
-def background(img: np.ndarray, z: np.ndarray, band: int) -> tuple[np.ndarray, np.ndarray]:
+def background(img: np.ndarray, z: np.ndarray, band: int, far_fill: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """(colour, depth) of what is behind the near side of each occlusion edge, `band` px deep: those
     pixels inpainted from the far side, their depth the far side's (the farthest within band)."""
     inv = (1.0 / z).astype(np.float32)
@@ -122,9 +122,9 @@ def background(img: np.ndarray, z: np.ndarray, band: int) -> tuple[np.ndarray, n
         # filled only from the far side of the same edge, never with colour of another surface (client review
         # 2026-12, item 1): each strip pixel takes the colour of the nearest pixel that is outside the strip and
         # at the far side's depth (>= FAR_SHARE x the farthest depth within the band), smoothed along the strip
-        from scipy import ndimage
         src = ~strip & (z >= FAR_SHARE * zmax)
-        if src.any():
+        if far_fill and src.any():
+            from scipy import ndimage
             _, (iy, ix) = ndimage.distance_transform_edt(~src, return_indices=True)
             bg = img.copy()
             bg[strip] = img[iy[strip], ix[strip]]
@@ -143,17 +143,27 @@ def band_px(cap_px: float) -> int:
     return int(cap_px * 1.5) + 6
 
 
-def save_depth(path: str, img: np.ndarray, inv_rel: np.ndarray, cap_px: float) -> None:
+def save_depth(path: str, img: np.ndarray, inv_rel: np.ndarray, cap_px: float) -> list[str]:
     """The photo's depth (metric_depth of the model's relative inverse depth) and its background, at
     the working size."""
     z = L.metric_depth(inv_rel).astype(np.float32)
     if z.shape != img.shape[:2]:
         z = cv2.resize(z, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
-    z = straighten_lines(img, flatten_thin(z))
-    bg, bz = background(img, z, band_px(cap_px))
+    notes: list[str] = []
+    for name, step in (("flatten_thin", lambda a: flatten_thin(a)), ("straighten_lines", lambda a: straighten_lines(img, a))):
+        try:                                   # a refinement that cannot run (a library difference) leaves the depth as it was:
+            z = step(z)                        # the shot still gets its depth effect, and the cause is in the warnings
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"depth_refine_failed:{name}:{type(e).__name__}:{str(e)[:120]}")
+    try:
+        bg, bz = background(img, z, band_px(cap_px))
+    except Exception as e:  # noqa: BLE001 - the far-side fill needs scipy; without it the old inpaint fills the strip
+        notes.append(f"depth_refine_failed:background:{type(e).__name__}:{str(e)[:120]}")
+        bg, bz = background(img, z, band_px(cap_px), far_fill=False)
     tmp = path + ".tmp.npz"
     np.savez(tmp, z=z, bg=bg, bz=bz, cap=np.array(cap_px, np.float32))
     os.replace(tmp, path)
+    return notes
 
 
 class ShotDepthWarp:

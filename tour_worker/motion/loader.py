@@ -77,6 +77,7 @@ def load_regions(shot, images_dir: str, src_w: int, src_h: int,
             region.water_wind = wind
             region.wind_delay = wind.delay(region.x0 + region.bw / 2)
         if raw is not None:                        # touching crowns: separate trees
+            region.raw = raw                       # (the weights are made again if the amplitude is changed: frames._reweight)
             region.instances = build_instances(region, src, raw, wind)
         if cols is not None:
             region.col_bottom, region.col_span = cols

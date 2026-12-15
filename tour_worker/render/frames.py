@@ -148,10 +148,11 @@ BOOST_HEADROOM = 1.1            # a little over the floor (the probe is a sample
 # read clearly at 4K - TREE_FLOOR_X x the floor, strengthened up to TREE_BOOST_MAX x; a tree that still falls short
 # fails the render (never dropped), except a mask with no leaves to move (under TREE_NO_LEAVES_PX at 1080p: a trunk, a
 # hedge, a shadow) or a crown under TREE_MIN_LEAF_SHARE of the photo. TOUR_TREE_MOTION_FAIL=0 turns the failure into a drop with a warning.
-TREE_FLOOR_X = 2.5
+TREE_FLOOR_X = 1.5            # (was 2.5 on 2026-12-11; the client's Turkey Trot render then showed trees too strong, 2026-12-15)
 TREE_BOOST_MAX = 9.0
+TREE_CAP_X = 3.0              # a tree is eased down to this x the floor (12 px at 4K): the planner's own amplitude reached 22-34 px
 TREE_NO_LEAVES_PX = 0.5
-TREE_EXTRA: dict = {}           # (shot_id, region_id) -> extra strengthening the tree-vs-walls check asked for (render/direct.py)
+TREE_WALLS_FAIL = os.environ.get("TOUR_TREE_WALLS_FAIL", "0").lower() in ("1", "true", "yes", "on")   # tree_vs_walls under its ratio: a warning (render/direct.py)
 TREE_HEADROOM = 1.15           # a little over the travel floor (the probe is a sample)
 TREE_MIN_LEAF_SHARE = 0.005     # of the photo: a smaller crown (Turkey Trot's patio speck, 0.2 %) is too small to read, and is dropped
 TREE_FAIL = os.environ.get("TOUR_TREE_MOTION_FAIL", "1").lower() not in ("0", "false", "no", "off")
@@ -267,16 +268,17 @@ class ShotWarp:
             low = TREE_NO_LEAVES_PX * min(self.ow, self.oh) / 1080 if tree else NEAR_MISS * floor
             cap = TREE_BOOST_MAX if tree else BOOST_MAX
             amp0 = r.amp
-            r.amp_plan = amp0
             if r.effect in BOOST_EFFECTS and low <= px < floor and px > 0:
                 k = min(cap, BOOST_HEADROOM * floor / px)
                 r.amp *= k
+                self._reweight(r)
                 px2 = region_motion_px(self, r)
                 if px2 >= floor:
                     region_warnings.append(f"motion_region_boosted:{shot.shot_id}:{r.spec.id}:{k:.2f}x")
                     self.motion_px[r.spec.id] = px = px2
                 else:
                     r.amp /= k
+                    self._reweight(r)
             tr = tfloor = 0.0
             if tree and px >= floor:
                 # ... and its leaves must travel enough between two nearby frames to stand above the walls' residual
@@ -289,9 +291,24 @@ class ShotWarp:
                     k = min(TREE_BOOST_MAX / max(1.0, r.amp / amp0), TREE_HEADROOM * tfloor / tr)
                     if k > 1.001:
                         r.amp *= k
+                        self._reweight(r)
                         tr = tree_travel_px(self, r)
                         px = region_motion_px(self, r)
                         self.motion_px[r.spec.id] = px
+                # ... and not more than TREE_CAP_X x the floor: eased down, never past the floor
+                ceiling = TREE_CAP_X * floor / TREE_FLOOR_X
+                if px > ceiling:
+                    k = max(ceiling / px, floor / px)
+                    if tr:                                  # (the travel between frames falls with it: not under its floor)
+                        k = max(k, 1.05 * tfloor / tr)
+                    k = min(k, 1.0)
+                    r.amp *= k
+                    self._reweight(r)
+                    px = region_motion_px(self, r)
+                    self.motion_px[r.spec.id] = px
+                    if tr:
+                        tr = tree_travel_px(self, r)
+                    region_warnings.append(f"motion_region_eased:{shot.shot_id}:{r.spec.id}:{k:.2f}x")
             if tree:
                 self.tree_floor_px = floor
                 if px >= floor and tr >= tfloor:
@@ -305,13 +322,6 @@ class ShotWarp:
                 keep.append(r)
             else:
                 region_warnings.append(f"motion_region_dropped:{shot.shot_id}:{r.spec.id}:faint_{px:.1f}px")
-        self.tree_boost = {}                       # region id -> the strengthening so far (x the plan's amplitude)
-        for r in keep:
-            if r.effect == "canopy_flutter":
-                k = TREE_EXTRA.get((shot.shot_id, r.spec.id), 1.0)       # asked for by the walls check (render/direct.py)
-                if k > 1.0:
-                    r.amp *= k
-                    self.motion_px[r.spec.id] = region_motion_px(self, r)
         self.regions = keep
         if warnings is not None:
             warnings.extend(region_warnings)
@@ -342,13 +352,22 @@ class ShotWarp:
             except Exception as e:  # noqa: BLE001 - parallax is an addition: without it the shot is as before
                 self.par = None
                 if warnings is not None:
-                    warnings.append(f"enhancement_dropped:{shot.shot_id}:parallax:error_{type(e).__name__}")
+                    warnings.append(f"enhancement_dropped:{shot.shot_id}:parallax:error_{type(e).__name__}:{str(e)[:120]}")
         # motion blur: whether each frame blurs is decided once, before the first frame (blur_plan)
         self.blur = getattr(plan.output, "motion_blur", None)
         self.blur_n = None              # per frame: shutter samples (1 = drawn as without blur)
         self.blur_extent = None         # per frame: on-screen travel while the shutter is open, px
         if self.blur is not None and self._path is not None:
             self.blur_n = self.blur_plan(warnings)
+
+    def _reweight(self, r) -> None:
+        """A tree whose amplitude changed gets its hold-still weights again at that amplitude: the guard around solid
+        objects (railings, poles, walls) is sized by the motion's reach, so a stronger sway must keep further from
+        them or it drags them along (Turkey Trot 2026-12-15: balusters warping beside boosted trees)."""
+        raw = getattr(r, "raw", None)
+        if raw is not None and r.effect == "canopy_flutter":
+            from tour_worker.motion.canopy import leaf_weight
+            r.feather, r.solid = leaf_weight(self.src, raw, float(r.amp))
 
     def homography(self, f: int) -> np.ndarray:
         (cx, cy, z), r = self.frames[f]

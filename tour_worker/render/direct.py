@@ -72,8 +72,9 @@ def _per_shot(items, fn):
 
 def _trees_vs_walls(sws, warnings) -> None:
     """Each exterior shot's trees against its static surfaces (render/tree_check.py; client review 2026-12-11 item 4):
-    tree_vs_walls lines in the warnings (the render job's motion report reads them); a tree under RATIO_MIN x the walls
-    fails the render (TOUR_TREE_MOTION_FAIL=0: a warning)."""
+    tree_vs_walls lines in the warnings (the render job's motion report reads them). A tree under RATIO_MIN x the walls is
+    reported only; TOUR_TREE_WALLS_FAIL=1 makes it fail the render (off: the depth effect moves the walls too, and
+    strengthening trees to clear them made them too strong and dragged their neighbours, 2026-12-15)."""
     from tour_worker.errors import WorkerError
     from tour_worker.render import frames as fr
     from tour_worker.render import tree_check as tc
@@ -82,30 +83,12 @@ def _trees_vs_walls(sws, warnings) -> None:
         if not trees:
             return []
         rows = tc.tree_vs_static(sw, trees)
-        # The walls carry the depth effect's own motion, so a tree that cleared its travel floor can still stand
-        # under RATIO_MIN x them. Strengthen it to the ratio (within TREE_BOOST_MAX x the plan's amplitude) and
-        # measure again; one that still falls short fails below. The extra is kept for the drawing (fr.TREE_EXTRA).
-        short = [r for r, row in zip(trees, rows) if row["ratio"] < tc.RATIO_MIN]
-        for _ in range(2 if short else 0):
-            for r in short:
-                row = rows[trees.index(r)]
-                have = r.amp / max(1e-9, getattr(r, "amp_plan", r.amp))
-                k = min(fr.TREE_BOOST_MAX / have, tc.RATIO_MIN * 1.1 / max(row["ratio"], 0.05))
-                if k > 1.001:
-                    r.amp *= k
-                    key = (sw.shot.shot_id, r.spec.id)
-                    fr.TREE_EXTRA[key] = fr.TREE_EXTRA.get(key, 1.0) * k
-                    sw.motion_px[r.spec.id] = fr.region_motion_px(sw, r)
-            rows = tc.tree_vs_static(sw, trees)
-            short = [r for r, row in zip(trees, rows) if row["ratio"] < tc.RATIO_MIN]
-            if not short:
-                break
         return [(sw, row) for row in rows]
     for rows in _per_shot(sws, check):
         for sw, row in rows:
             if warnings is not None:
                 warnings.append(f"tree_vs_walls:{sw.shot.shot_id}:{row['id']}:{row['tree_px']}px:{row['static_px']}px:{row['ratio']}x")
-            if row["ratio"] < tc.RATIO_MIN and fr.TREE_FAIL:
+            if row["ratio"] < tc.RATIO_MIN and fr.TREE_FAIL and fr.TREE_WALLS_FAIL:
                 raise WorkerError("tree_motion_not_above_walls",
                                   f"shot {sw.shot.shot_id} tree {row['id']} travels {row['tree_px']} px between frames, "
                                   f"{row['ratio']}x its static surfaces' {row['static_px']} px (needs {tc.RATIO_MIN}x)")
@@ -664,8 +647,6 @@ def render_direct(plan, workdir: str, warnings: list | None = None, music_path: 
         raise WorkerError("scene_render_failed", "a 3D plan needs its scene renderer")
     if getattr(splat, "stage_s", None) is not None:    # the renderer is cached across jobs: this job's stages only
         splat.stage_s.clear()
-    from tour_worker.render import frames as _fr
-    _fr.TREE_EXTRA.clear()                     # (this tour's only: shot and region ids repeat between tours)
     with stage("shot_setup"):                  # every photo loaded, looked, its depth and masks read
         def setup(job):
             shot, t = job
