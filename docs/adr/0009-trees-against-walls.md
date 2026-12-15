@@ -1,7 +1,6 @@
 # ADR 0009: Trees must read clearly above the walls; the check strengthens before it fails
 
-- **Status:** Implemented 2026-12-15 (client review 2026-12-11 item 4). First pod run (2026-12-15) failed both
-  photo tours at 1.7-1.9x; the strengthening step below follows from it and is not yet confirmed on the pod.
+- **Status:** Implemented 2026-12-15 (client review 2026-12-11 item 4), revised the same day. Not yet confirmed on a pod render.
 - **Date:** 2026-12-15
 - **Scope:** `render/tree_check.py`, `render/direct.py` (`_trees_vs_walls`), `render/frames.py` (`TREE_EXTRA`).
 
@@ -15,18 +14,28 @@ Trees under 3x that floor fail the render (`tree_motion_not_above_walls`).
 With the depth effect on, that wall residual is about 2 px, so trees that cleared their fixed travel floor still
 stood at 1.7-1.9x (Turkey Trot 3.7 px vs 2.1; 8K listing 3.7 vs 1.9) and both photo tours failed.
 
-## Decision
+## Decision (revised 2026-12-15, after the first Turkey Trot render on the pod)
 
-- When a tree is under the ratio, strengthen its amplitude to 1.1x the ratio and measure again (two rounds),
-  never past 9x the plan's amplitude (`TREE_BOOST_MAX`); the extra is carried to the drawing
-  (`frames.TREE_EXTRA`, cleared per tour). A tree still short after that fails as before.
-- Sway stays at 0.5 Hz; the travel floor and the 3x ratio are unchanged.
+The strengthening first adopted here (raise a short tree to 1.1x the ratio, up to 9x) was removed the same day: the
+client-facing render showed trees too strong, and neighbouring objects (railing balusters) warping beside them.
+
+- **Warping.** `leaf_weight` holds solid objects still with a guard sized by the motion's reach, but it ran at the
+  plan's base amplitude while the floor / travel boosts raised the amplitude afterwards (2-3.5x on Turkey Trot), so
+  the sway outran the guard and dragged its neighbours. A tree's weights are now recomputed whenever its amplitude
+  changes (`ShotWarp._reweight`, `region.raw`).
+- **Intensity.** The trees' floor is 1.5x the visible floor (6 px at 4K, was 2.5x = 10 px) and a tree is eased to
+  3x it (12 px at 4K; planned amplitudes had reached 22-34 px), never below its travel floor (3 px between frames
+  4 apart, which at 0.5 Hz needs about 11 px). Boosts stay capped at 9x. These numbers are ours, not the client's.
+- **Walls ratio.** `tree_vs_walls` is still measured and reported per tree. It fails the render only with
+  `TOUR_TREE_WALLS_FAIL=1` (default off): the ratio depends on the depth effect's own motion in the walls, and
+  chasing it made trees too strong.
 
 ## Consequences
 
-- Trees in shots with a strong depth effect sway more than the plan's base amplitude. The motion report's
-  per-tree ratio is the measured one after strengthening.
-- If a tour still fails, the message names the shot, tree, travel and wall residual.
+- Trees sway about 11-12 px at 4K, evenly, and no longer drag railings and posts beside them. Not yet confirmed on
+  a pod render.
+- The client's "clearly above the walls" is reported, not enforced; the Turkey Trot run measured 3.3-6.9x on
+  flat shots.
 
 ## Alternatives considered
 

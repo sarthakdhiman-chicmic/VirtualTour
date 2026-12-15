@@ -39,3 +39,10 @@ displaced by -T/2 and ended at +T/2; it passed through zero only mid-shot.
 
 - **Pixel-matching the lines between frames.** Dropped: it locked onto the wrong curtain fold or cord.
 - **Segmentation layers to hold structure.** Parked for tearing (ADR 0002).
+
+## Note 2026-12-15: OpenCV 5 and the first pod run
+
+The pod runs OpenCV 5.0.0.93, whose line detectors return segments as (N, 4) not (N, 1, 4). The first pod render hit a
+`TypeError` in depth preparation on all 16 photos, so every shot was drawn flat (no depth effect, no `line_check`).
+Fixed in `render/line_check.detect_lines` (both shapes); a refinement step that cannot run now leaves the depth as it
+was and puts `depth_refine_failed:<step>:<error>` in the warnings instead of dropping the photo's depth.
