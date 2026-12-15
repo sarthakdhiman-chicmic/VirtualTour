@@ -287,14 +287,17 @@ class ShotWarp:
                 from tour_worker.render.tree_check import TRAVEL_PX, tree_travel_px
                 tfloor = TRAVEL_PX * min(self.ow, self.oh) / 2160
                 tr = tree_travel_px(self, r)
-                if 0 < tr < tfloor:
+                for _ in range(5):          # (the guard around solid objects widens with the amplitude, so the travel does
+                    if not 0 < tr < tfloor:  # not rise in step with it: strengthen, measure, again - up to TREE_BOOST_MAX x)
+                        break
                     k = min(TREE_BOOST_MAX / max(1.0, r.amp / amp0), TREE_HEADROOM * tfloor / tr)
-                    if k > 1.001:
-                        r.amp *= k
-                        self._reweight(r)
-                        tr = tree_travel_px(self, r)
-                        px = region_motion_px(self, r)
-                        self.motion_px[r.spec.id] = px
+                    if k <= 1.001:
+                        break
+                    r.amp *= k
+                    self._reweight(r)
+                    tr = tree_travel_px(self, r)
+                    px = region_motion_px(self, r)
+                    self.motion_px[r.spec.id] = px
                 # ... and not more than TREE_CAP_X x the floor: eased down, never past the floor
                 ceiling = TREE_CAP_X * floor / TREE_FLOOR_X
                 if px > ceiling:
