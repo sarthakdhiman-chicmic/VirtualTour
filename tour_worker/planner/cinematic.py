@@ -94,6 +94,8 @@ TURN_COST = 60.0  # compound timing.turn (px of time per radian of turn)
 SPEED_SHRINK_STEP = 0.05
 HFOV_DEG = DEFAULT_HFOV_DEG
 BEAM = 300
+RUN3_PENALTY = 8.0         # a third shot in a row on one move (what a high TURN_PENALTY buys continuity with)
+BEAM_PER_MOVE = 30         # beams kept per move of the shot (BEAM in all)
 
 # ---- variant table --------------------------------------------------------------------------
 SUIT = {
@@ -778,8 +780,9 @@ def candidates(shot: ShotInput, cat: str, out_w: int, out_h: int) -> list[dict]:
 # most 45 deg and a forward move never meets a backward one; a reversal is allowed only where the
 # tour changes part of the home (interior <-> exterior), and the plan records why (Shot.cut_reason).
 EXIT_U = 0.8               # where a move is cut: its planned length / (planned length + handle)
-TURN_PENALTY = 8.0         # a cut turning more than 45 deg
-AXIAL_PENALTY = 8.0        # forward into backward (a push-in into a pull-out)
+EXIT_SAMPLES = 9           # exits judged between the earliest cut the sync may make and the path's end
+TURN_PENALTY = 24.0        # a cut turning more than 45 deg (8 lost to fit + variety: 5 breaks in the 20-shot walkthrough)
+AXIAL_PENALTY = 24.0       # forward into backward (a push-in into a pull-out)
 SAME_WAY_BONUS = 1.0       # a cut that carries the move on (within 20 deg, or forward into forward)
 EXTERIOR_PARTS = ("exterior_open", "amenity_close")
 
@@ -802,10 +805,30 @@ def move_ends(kfs, src_w: int, src_h: int, out_w: int, out_h: int, cut_from_u: f
         win = bw / math.sqrt(z0 * z1)
         du = u1 - u0
         return Motion((cx1 - cx0) / win / du, -(cy1 - cy0) * src_h / (win * src_w) / du, math.log(z1 / z0) / du * 0.5)
-    # the sync cuts each shot where its move is still moving (planner/planner.cut_windows): judged at
-    # the planned cut (EXIT_U), or the path's end without handles
+    # the sync cuts each shot where its move is still moving (planner/planner.cut_windows): its exit is
+    # the motion at the planned cut (EXIT_U), or the path's end without handles. The beat sync may cut
+    # anywhere from cut_from_u to the path's end, so the exits over that range are kept too and a cut
+    # is judged on the worst of them (walkthrough 2026-12-15: reveals cut at 0.7 of their path still
+    # zooming out turned 54 deg where the planner, judging at 0.8, saw 40)
+    # - over the move's last phase only: planner.cut_windows never cuts a move before it (a reveal's pan
+    # ahead of its pull-back exits another way)
     u = EXIT_U if cut_from_u < 1.0 else 1.0
-    return motion(0.0, 0.05), motion(u - 0.05, u)
+    if u >= 1.0:
+        return motion(0.0, 0.05), motion(0.95, 1.0), ()
+    from .planner import PHASE_DEG, _angle
+    lo = max(0.05, min(u, cut_from_u))
+    vs = [lo + (1.0 - lo) * i / (EXIT_SAMPLES - 1) for i in range(EXIT_SAMPLES)]
+    ms = [motion(v - 0.05, v) for v in vs]
+    end = (ms[-1].x, ms[-1].y, ms[-1].f)
+    exits = []
+    for m in reversed(ms):
+        if _angle((m.x, m.y, m.f), end) > PHASE_DEG:
+            break
+        exits.append(m)
+    at = motion(u - 0.05, u)
+    if _angle((at.x, at.y, at.f), end) > PHASE_DEG:
+        at = exits[-1]                    # (the planned cut falls before the last phase: its start)
+    return motion(0.0, 0.05), at, tuple(exits)
 
 
 def cut_cost(prev: dict, c: dict) -> float:
@@ -816,6 +839,11 @@ def cut_cost(prev: dict, c: dict) -> float:
     from tour_worker.render.continuity import MAX_TURN_DEG, _axial_reversal, _turn_deg
     a, b = _norm(prev["ends"][1]), _norm(c["ends"][0])
     turn, rev = _turn_deg(a, b), _axial_reversal(a, b)
+    for e in prev["ends"][2] if len(prev["ends"]) > 2 else ():     # wherever the sync may cut it
+        e = _norm(e)
+        t = _turn_deg(e, b)
+        turn = t if turn is None else (turn if t is None else max(turn, t))
+        rev = rev or _axial_reversal(e, b)
     broken = (turn is not None and turn > MAX_TURN_DEG) or rev
     if broken:
         return 0.0 if prev.get("part") != c.get("part") else -(TURN_PENALTY if turn and turn > MAX_TURN_DEG else 0.0) - (AXIAL_PENALTY if rev else 0.0)
@@ -862,6 +890,8 @@ def select(cands: list[list[dict]]) -> list[dict]:
                         s -= 2.5
                     if len(seq) > 1 and cands[i - 2][seq[-2]]["variant"] == c["variant"]:
                         s -= 1.5
+                        if c["variant"] == prev["variant"]:
+                            s -= RUN3_PENALTY       # a third shot in a row on one move
                     if len(seq) > 2 and cands[i - 3][seq[-3]]["variant"] == c["variant"]:
                         s -= 1.0
                 if zoom_led(c):
@@ -887,7 +917,15 @@ def select(cands: list[list[dict]]) -> list[dict]:
                         u[("zoom_room", c["room"])] = u.get(("zoom_room", c["room"]), ()) + (zoom_way(c),)
                 nxt.append((s, seq + [ci], u))
         nxt.sort(key=lambda b: (-b[0], b[1]))
-        beams = nxt[:BEAM]
+        # every move of this shot keeps some beams: the next cut's cost turns on the move it leaves
+        # from, and a beam of one move's near-copies hides the way out of a direction dead end
+        per, beams = {}, []
+        for b in nxt:
+            if per.get(b[1][-1], 0) < BEAM_PER_MOVE:
+                per[b[1][-1]] = per.get(b[1][-1], 0) + 1
+                beams.append(b)
+                if len(beams) >= BEAM:
+                    break
     return [cands[i][ci] for i, ci in enumerate(beams[0][1])]
 
 

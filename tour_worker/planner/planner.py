@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 from typing import Any
 
 from tour_worker.scoring.rooms import canon
@@ -88,7 +89,16 @@ def _add_warning(plan: ShotPlan, w: str) -> None:
 MAX_RECUT = 3
 
 
+PHASE_DEG = 30.0   # a cut is made in the move's last phase: its exit within this of the path's end exit
 HEALTHY = 0.5      # a cut where the move runs at under half its own typical pace stops the camera
+
+
+def _angle(a, b) -> float:
+    """Angle between two (x, y, forward) motions, degrees (0 when either is still)."""
+    na, nb = math.sqrt(sum(c * c for c in a)), math.sqrt(sum(c * c for c in b))
+    if na < 1e-9 or nb < 1e-9:
+        return 0.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(a, b)) / (na * nb)))))
 
 
 def cut_windows(shots, cfg) -> list:
@@ -96,7 +106,7 @@ def cut_windows(shots, cfg) -> list:
     - a move that slows or turns back inside its handles (a pan that comes back to the room's centre)
     is only cut once it is under way again; None: no limit (planner/speed_band speeds, at the
     shot's own easing)."""
-    from .speed_band import _ends
+    from .speed_band import _ends, _exit_motion
     out = []
     fps = cfg.fps
     for s in shots:
@@ -113,11 +123,13 @@ def cut_windows(shots, cfg) -> list:
         typical = sorted(v)[len(v) // 2]
         entry = _ends(cam, w, h, cfg.output_width, cfg.output_height, s.duration_s, fps)[0]
         ref = max(typical, entry)
+        dirs = [_exit_motion(cam, w, h, cfg.output_width, cfg.output_height, d, fps) for d in ds]
         start = None
-        for d, x in zip(reversed(ds), reversed(v)):
-            if x < HEALTHY * ref:
-                break
-            start = d
+        for d, x, m in zip(reversed(ds), reversed(v), reversed(dirs)):
+            if x < HEALTHY * ref or _angle(m, dirs[-1]) > PHASE_DEG:
+                break                     # (or still in an earlier phase of the move: a reveal's pan
+            start = d                     #  before its pull-back exits another way - the planner
+                                          #  judged the cut on the last phase, cinematic.move_ends)
         out.append(None if start is None or start <= lo_s + 1e-6 else round(start, 3))
     return out
 

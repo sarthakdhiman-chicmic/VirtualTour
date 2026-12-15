@@ -51,17 +51,25 @@ def target_speed_3d(pacing: str | None) -> float:
 def _speed(path: KeyframePath, u0: float, u1: float, dt: float, src_w: int, src_h: int, out_w: int, out_h: int,
            easing: str | None = "linear") -> float:
     """On-screen speed (%fw/s) between path times u0 and u1 (through the shot's easing), dt s apart."""
+    x, y, f = _motion(path, u0, u1, dt, src_w, src_h, out_w, out_h, easing)
+    return math.sqrt(x * x + y * y + f * f)
+
+
+def _motion(path: KeyframePath, u0: float, u1: float, dt: float, src_w: int, src_h: int, out_w: int, out_h: int,
+            easing: str | None = "linear") -> tuple[float, float, float]:
+    """On-screen motion (x, y, forward; %fw/s) between path times u0 and u1, as render/continuity.py
+    measures it (y up)."""
     if dt <= 0:
-        return 0.0
+        return 0.0, 0.0, 0.0
     from tour_worker.render.camera_path import ramp_profile
     bw, _ = base_window(src_w, src_h, out_w, out_h)
     cx0, cy0, z0 = path.at_progress(ramp_profile(easing, u0))
     cx1, cy1, z1 = path.at_progress(ramp_profile(easing, u1))
     win = bw / math.sqrt(z0 * z1)
     x = (cx1 - cx0) / win / dt * 100.0
-    y = (cy1 - cy0) * src_h / (win * src_w) / dt * 100.0
+    y = -(cy1 - cy0) * src_h / (win * src_w) / dt * 100.0
     f = math.log(z1 / z0) / dt * 50.0
-    return math.sqrt(x * x + y * y + f * f)
+    return x, y, f
 
 
 def _ends(cam, src_w, src_h, out_w, out_h, cut_s: float, fps: float = 30.0) -> tuple[float, float]:
@@ -76,6 +84,17 @@ def _ends(cam, src_w, src_h, out_w, out_h, cut_s: float, fps: float = 30.0) -> t
     dt = m / fps
     return (_speed(path, u(0), u(m), dt, src_w, src_h, out_w, out_h, e),
             _speed(path, u(n - 1 - m), u(n - 1), dt, src_w, src_h, out_w, out_h, e))
+
+
+def _exit_motion(cam, src_w, src_h, out_w, out_h, cut_s: float, fps: float = 30.0) -> tuple[float, float, float]:
+    """The exit motion (x, y, forward) of a shot cut at cut_s, on the frames _ends measures."""
+    path = KeyframePath([k.model_dump() for k in cam.keyframes])
+    ps = cam.path_s
+    n = max(2, int(round(cut_s * fps)))
+    m = max(1, min(int(round(MEASURE_S * fps)), (n - 1) // 2))
+    u = lambda f: min(1.0, f / fps / ps)          # noqa: E731
+    return _motion(path, u(n - 1 - m), u(n - 1), m / fps, src_w, src_h, out_w, out_h,
+                   getattr(cam.easing, "value", cam.easing))
 
 
 def _scaled(keyframes: list, k: float) -> list:
