@@ -93,6 +93,31 @@ def _depth_all(depth, rgbs: list) -> list:
     return out
 
 
+def _pane_masks(settings, ims: list, warnings: list) -> list:
+    """One mask per photo of its glass (windows, mirrors: depthwarp.PANE_LABELS), the segmenter's own classes; None where
+    it cannot be had (the depth effect then runs as before, one warning). TOUR_PANE_FLAT=0 turns it off."""
+    if os.environ.get("TOUR_PANE_FLAT", "1") == "0":
+        return [None] * len(ims)
+    from tour_worker.parallax.depthwarp import PANE_LABELS
+    try:
+        from tour_worker.jobs.segment import get_segmenter
+        seg = get_segmenter(settings)
+    except Exception as e:  # noqa: BLE001
+        warnings.append(f"pane_mask_unavailable:{type(e).__name__}:{str(e)[:100]}")
+        return [None] * len(ims)
+    out = []
+    for im in ims:
+        try:
+            _, ids, info = seg.panoptic(im)
+            want = {s["id"] for s in info if seg.id2label.get(s["label_id"]) in PANE_LABELS}
+            m = np.isin(ids, list(want)).astype(np.uint8) if want else None
+            out.append(None if m is None else cv2.resize(m, (im.shape[1], im.shape[0]), interpolation=cv2.INTER_NEAREST))
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"pane_mask_failed:{type(e).__name__}:{str(e)[:100]}")
+            out.append(None)
+    return out
+
+
 def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> dict:
     """The per-pixel inputs of every photo: read and shrink (threads), depth in batches (one pipeline call on a
     list - what transformers asks for instead of "using the pipelines sequentially on GPU"), then each photo's
@@ -105,7 +130,7 @@ def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> di
     par = plan.output.parallax
     todo = [(n, depth_path(images, n)) for n in photo_names(plan)]
     todo = [(n, out) for n, out in todo if not os.path.exists(out)]
-    steps = {"read_s": 0.0, "model_load_s": 0.0, "depth_s": 0.0, "fill_s": 0.0}
+    steps = {"read_s": 0.0, "model_load_s": 0.0, "depth_s": 0.0, "pane_s": 0.0, "fill_s": 0.0}
 
     def read(name):
         im = cv2.imread(os.path.join(images, name), cv2.IMREAD_COLOR)
@@ -150,8 +175,11 @@ def _prepare_depth(plan, images: str, settings, warnings: list, t0: float) -> di
                     drop(ims[i][0], RuntimeError("depth"))
             ims, invs = [ims[i] for i, _ in keep], [v for _, v in keep]
             t1 = time.time()
+            panes = _pane_masks(settings, [im for _, _, im in ims], warnings)
+            steps["pane_s"] = time.time() - t1
+            t1 = time.time()
             with ThreadPoolExecutor(max_workers=PREP_THREADS) as pool:
-                futs = [(n, pool.submit(save_depth, out, im, inv, float(par.cap_px))) for (n, out, im), inv in zip(ims, invs)]
+                futs = [(n, pool.submit(save_depth, out, im, inv, float(par.cap_px), pm)) for (n, out, im), inv, pm in zip(ims, invs, panes)]
                 for n, f in futs:
                     try:
                         warnings.extend(f"{x}:{n}" for x in (f.result() or []))

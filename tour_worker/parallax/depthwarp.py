@@ -45,7 +45,7 @@ FAR_SHARE = 0.85          # a background fill's source pixels are at least this 
 FWD_R = 0.35              # (of the width) the radius a forward move's parallax is measured at
 
 
-DEPTH_VERSION = "d5"       # the prepared depth's format (d5: fill colour from clear of the edge; d4: fill kept sharp; d3: thin structures flattened, long lines straightened, far-side-only background)
+DEPTH_VERSION = "d5"       # the prepared depth's format (d5: glass panes flattened to their surround, fill colour from clear of the edge; d4: fill kept sharp; d3: thin structures flattened, long lines straightened, far-side-only background)
 
 
 def depth_path(images: str, name: str) -> str:
@@ -111,6 +111,33 @@ def straighten_lines(img: np.ndarray, z: np.ndarray) -> np.ndarray:
     return (1.0 / np.maximum(out, 1e-6)).astype(np.float32)
 
 
+PANE_RING = 9             # (WORK_W px) the ring around a pane whose median depth the pane takes
+PANE_MAX = 0.4            # a pane region over this share of the photo is a mis-segmentation: left alone
+PANE_LABELS = ("windowpane", "mirror")        # the segmenter's common names for glass that shows something else
+
+
+def flatten_panes(z: np.ndarray, pane: np.ndarray) -> np.ndarray:
+    """Depth z with every glass pane (a window, a mirror: pane, uint8 mask) given the depth of the wall or frame around it.
+    What is seen through glass is not the glass's surface: the depth model gives it the depth of the view beyond or of
+    a reflection, so the pane slid against its own frame and tore along it (user review 2026-12-15: depth is not for
+    glass or wires, the rear plane). Flat in the wall's plane, the pane moves with the wall and keeps its picture."""
+    n, lab = cv2.connectedComponents((pane > 0).astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return z
+    inv = (1.0 / np.maximum(z, 1e-6)).astype(np.float32)
+    out = inv.copy()
+    area = float(z.size)
+    for i in range(1, n):
+        comp = (lab == i).astype(np.uint8)
+        if comp.sum() < 0.0005 * area or comp.sum() > PANE_MAX * area:
+            continue
+        ring = (cv2.dilate(comp, np.ones((2 * PANE_RING + 1,) * 2, np.uint8)) > 0) & (cv2.dilate(comp, np.ones((7, 7), np.uint8)) == 0)
+        if ring.sum() < 50:
+            continue
+        out[cv2.dilate(comp, np.ones((3, 3), np.uint8)) > 0] = float(np.median(inv[ring]))
+    return (1.0 / np.maximum(out, 1e-6)).astype(np.float32)
+
+
 def background(img: np.ndarray, z: np.ndarray, band: int, far_fill: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """(colour, depth) of what is behind the near side of each occlusion edge, `band` px deep: those
     pixels inpainted from the far side, their depth the far side's (the farthest within band)."""
@@ -154,14 +181,15 @@ def band_px(cap_px: float) -> int:
     return int(cap_px * 1.5) + 6
 
 
-def save_depth(path: str, img: np.ndarray, inv_rel: np.ndarray, cap_px: float) -> list[str]:
+def save_depth(path: str, img: np.ndarray, inv_rel: np.ndarray, cap_px: float, pane: np.ndarray | None = None) -> list[str]:
     """The photo's depth (metric_depth of the model's relative inverse depth) and its background, at
     the working size."""
     z = L.metric_depth(inv_rel).astype(np.float32)
     if z.shape != img.shape[:2]:
         z = cv2.resize(z, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
     notes: list[str] = []
-    for name, step in (("flatten_thin", lambda a: flatten_thin(a)), ("straighten_lines", lambda a: straighten_lines(img, a))):
+    for name, step in (("flatten_panes", lambda a: a if pane is None else flatten_panes(a, pane)),
+                       ("flatten_thin", lambda a: flatten_thin(a)), ("straighten_lines", lambda a: straighten_lines(img, a))):
         try:                                   # a refinement that cannot run (a library difference) leaves the depth as it was:
             z = step(z)                        # the shot still gets its depth effect, and the cause is in the warnings
         except Exception as e:  # noqa: BLE001
