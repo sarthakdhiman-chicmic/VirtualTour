@@ -1015,4 +1015,71 @@ def plan_cameras(
             cam = _camera(fb, shot, n, out_w, out_h, speed, note)
         cameras.append(cam)
         notes.append(note)
+    for i, k in ease_closing_zoom(cameras, chosen, shots, out_w, out_h):
+        notes[i]["closing_zoom_k"] = k
+        warnings.append(f"cut_zoom_eased:{shots[i].shot_id}:{k}")
     return CinematicResult(cameras=cameras, warnings=warnings, notes=notes)
+
+
+# ---- a reveal's closing zoom-out eased into a sideways cut (client review 2026-12-11 item 10) ---------------
+# Every reveal closes on a zoom-out to the room's wide frame. Cut into a move that slides sideways, that
+# zoom-out alone turns the cut past 45 deg (Bella Vista walkthrough 2026-12-16: tilt-up / pan into a gimbal
+# track, 55 deg) and no move of the next shot fits better. Where the chosen cut breaks, the outgoing move's
+# last segment keeps its sideways travel and loses part of its zoom-out, in steps, until the cut holds - its
+# end frame a little tighter, never wider (so never past the photo or its resolution).
+CLOSING_ZOOM_STEPS = (0.85, 0.7, 0.55, 0.4, 0.25)
+NO_ENLARGE_SPP = 1.0       # source px per output px an eased end keeps ("dont enlarge images")
+
+
+def _closing_zoom_scaled(kfs: list[dict], k: float) -> list[dict] | None:
+    if not kfs or len(kfs) < 2 or kfs[-1]["zoom"] >= kfs[-2]["zoom"]:
+        return None                       # (no closing zoom-out to ease)
+    a, b = kfs[-2]["zoom"], kfs[-1]["zoom"]
+    out = [dict(f) for f in kfs]
+    out[-1]["zoom"] = math.exp(math.log(a) + k * (math.log(b) - math.log(a)))
+    return out
+
+
+def _move_spp(kfs: list[dict], shot: ShotInput, variant: str, out_w: int, out_h: int) -> float:
+    """Fewest source px per output px over a move's keyframes (its projection's local scale)."""
+    from tour_worker.render.camera_path import frame_spp
+    g = geometry_for(shot, variant, out_w, out_h)
+    kw = {"projection": "rotate", "hfov_deg": HFOV_DEG} if g.projection == "rotate" else {"projection": "crop"}
+    return min(frame_spp(f["cx"], f["cy"], f["zoom"], shot.src_w, shot.src_h, out_w, out_h, **kw) for f in kfs)
+
+
+def ease_closing_zoom(cameras: list, chosen: list[dict], shots: list[ShotInput], out_w: int, out_h: int
+                      ) -> list[tuple[int, float]]:
+    """Ease the closing zoom-out of each outgoing camera whose cut breaks the direction rule (cameras
+    replaced in place, after their speed cap - which scales a move about its end, so an end eased before
+    it would lift the whole move); returns (shot index, zoom share kept) for every camera eased. A tighter
+    end never enlarges the photo: the eased move keeps 1 source px per output px (or what the move
+    already had, if less), and the speed band grows it only within the same limit."""
+    def kf(cam):
+        return [f.model_dump() for f in cam.keyframes] if getattr(cam, "type", None) == "keyframe_path" else None
+
+    def as_cand(i, kfs):
+        sh = shots[i]
+        return {**chosen[i], "ends": move_ends(kfs, sh.src_w, sh.src_h, out_w, out_h, sh.cut_from_u) if kfs else None}
+
+    done = []
+    for i in range(1, len(cameras)):
+        kp = kf(cameras[i - 1])
+        if not kp or chosen[i - 1].get("mode") == "push":
+            continue
+        prev, nxt = as_cand(i - 1, kp), as_cand(i, kf(cameras[i]))
+        if cut_cost(prev, nxt) >= 0:
+            continue
+        sh, var = shots[i - 1], chosen[i - 1]["variant"]
+        floor = min(NO_ENLARGE_SPP, _move_spp(kp, sh, var, out_w, out_h))
+        before = cut_cost(as_cand(i - 2, kf(cameras[i - 2])), prev) if i >= 2 else 0.0
+        for k in CLOSING_ZOOM_STEPS:
+            kfs = _closing_zoom_scaled(kp, k)
+            if kfs is None or _move_spp(kfs, sh, var, out_w, out_h) < floor - 1e-9:
+                break                     # (each step is tighter than the one before)
+            c = as_cand(i - 1, kfs)
+            if cut_cost(c, nxt) >= 0 and (i < 2 or cut_cost(as_cand(i - 2, kf(cameras[i - 2])), c) >= before):
+                cameras[i - 1] = cameras[i - 1].model_copy(update={"keyframes": [Keyframe(**f) for f in kfs]})
+                done.append((i - 1, k))
+                break
+    return done
