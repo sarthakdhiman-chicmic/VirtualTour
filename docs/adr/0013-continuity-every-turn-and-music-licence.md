@@ -107,3 +107,25 @@ Pod render `walk5` (2026-12-16):
 - line check worst 4.42 px;
 - no new enlargement;
 - render time 226 s.
+
+## Update 2026-12-16 (later): a margin inside 45 degrees
+
+The 8K demo pod render, re-segmented for item 5, broke one cut at 46.9 degrees: s11 -> s12. s11 is a tilt-up
+reveal. The sync cut it at 0.67 of its path, just after its pull-back starts, where the exit is nearly pure
+pull-back, and it met s12's sideways entry. The planner had judged that cut under 45. Easing the closing
+zoom-out could not reach it without enlarging the photo.
+
+- **The final cameras are eased to 40 degrees** (`PLAN_TURN_MARGIN_DEG` 5 inside the render's 45). Moves are
+  still chosen at 45: choosing them at 40 changed the walkthrough's moves and broke two of its cuts.
+- **The sync cuts no earlier than the direction holds.** This applies to a shot whose window ends with the turn
+  into the next shot (same part of the home) under 40 degrees (`cut_windows`, `CUT_TURN_DEG`).
+
+Local plans after this change:
+
+| Tour | Breaks | Largest turn |
+| --- | --- | --- |
+| 8K demo | 0 | 43.8 deg |
+| Bella Vista walkthrough | 0 | 43.9 deg |
+| Turkey Trot | 0 | - |
+
+Not yet re-rendered on the pod.
