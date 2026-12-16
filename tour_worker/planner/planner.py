@@ -89,6 +89,7 @@ def _add_warning(plan: ShotPlan, w: str) -> None:
 MAX_RECUT = 3
 
 
+CUT_TURN_DEG = 40.0  # the sync cuts where the direction change into the next shot stays under this (45 less a margin)
 PHASE_DEG = 30.0   # a cut is made in the move's last phase: its exit within this of the path's end exit
 HEALTHY = 0.5      # a cut where the move runs at under half its own typical pace stops the camera
 
@@ -106,10 +107,12 @@ def cut_windows(shots, cfg) -> list:
     - a move that slows or turns back inside its handles (a pan that comes back to the room's centre)
     is only cut once it is under way again; None: no limit (planner/speed_band speeds, at the
     shot's own easing)."""
-    from .speed_band import _ends, _exit_motion
+    from tour_worker.render.continuity import Motion, turn_between
+
+    from .speed_band import _ends, _entry_motion, _exit_motion
     out = []
     fps = cfg.fps
-    for s in shots:
+    for k, s in enumerate(shots):
         cam = s.camera
         if cam.type != "keyframe_path" or not getattr(cam, "path_s", None) or s.source is None:
             out.append(None)
@@ -124,9 +127,23 @@ def cut_windows(shots, cfg) -> list:
         entry = _ends(cam, w, h, cfg.output_width, cfg.output_height, s.duration_s, fps)[0]
         ref = max(typical, entry)
         dirs = [_exit_motion(cam, w, h, cfg.output_width, cfg.output_height, d, fps) for d in ds]
+        # the cut into the next shot (same part of the home): where the end of the window holds the
+        # direction rule, no cut earlier than the rule holds (item 10; 8K demo 2026-12-16: a reveal cut just
+        # into its pull-back turned 46.9 deg where a cut 0.5 s later turned 23)
+        turn_to = None
+        nx = shots[k + 1] if k + 1 < len(shots) else None
+        if nx is not None and _part(nx) == _part(s) and nx.source is not None and nx.camera.type == "keyframe_path" \
+                and getattr(nx.camera, "path_s", None):
+            e = Motion(*_entry_motion(nx.camera, nx.source.width, nx.source.height, cfg.output_width,
+                                      cfg.output_height, fps))
+            def turn_to(m, e=e):           # noqa: E306
+                t = turn_between(Motion(*m), e)
+                return 0.0 if t is None else t
+            if turn_to(dirs[-1]) > CUT_TURN_DEG:
+                turn_to = None             # (not held anywhere in the window: the planner's to fix)
         start = None
         for d, x, m in zip(reversed(ds), reversed(v), reversed(dirs)):
-            if x < HEALTHY * ref or _angle(m, dirs[-1]) > PHASE_DEG:
+            if x < HEALTHY * ref or _angle(m, dirs[-1]) > PHASE_DEG or (turn_to and turn_to(m) > CUT_TURN_DEG):
                 break                     # (or still in an earlier phase of the move: a reveal's pan
             start = d                     #  before its pull-back exits another way - the planner
                                           #  judged the cut on the last phase, cinematic.move_ends)

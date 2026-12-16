@@ -780,6 +780,9 @@ def candidates(shot: ShotInput, cat: str, out_w: int, out_h: int) -> list[dict]:
 # most 45 deg and a forward move never meets a backward one; a reversal is allowed only where the
 # tour changes part of the home (interior <-> exterior), and the plan records why (Shot.cut_reason).
 EXIT_U = 0.8               # where a move is cut: its planned length / (planned length + handle)
+PLAN_TURN_MARGIN_DEG = 5.0  # final cameras are eased to this far inside the render's 45 deg (moves are chosen at
+                           # 45): the speed band and the sync's real cut point shift an exit a few degrees (8K demo
+                           # 2026-12-16: a cut planned under 45 rendered at 46.9)
 EXIT_SAMPLES = 9           # exits judged between the earliest cut the sync may make and the path's end
 TURN_PENALTY = 24.0        # a cut turning more than 45 deg (8 lost to fit + variety: 5 breaks in the 20-shot walkthrough)
 AXIAL_PENALTY = 24.0       # forward into backward (a push-in into a pull-out)
@@ -831,7 +834,7 @@ def move_ends(kfs, src_w: int, src_h: int, out_w: int, out_h: int, cut_from_u: f
     return motion(0.0, 0.05), at, tuple(exits)
 
 
-def cut_cost(prev: dict, c: dict) -> float:
+def cut_cost(prev: dict, c: dict, margin_deg: float = 0.0) -> float:
     """Score change for cutting from candidate prev into c: penalties for a turn over 45 deg or a
     forward / backward reversal (none where the part of the home changes), a bonus for carrying on."""
     if not prev.get("ends") or not c.get("ends"):
@@ -844,9 +847,10 @@ def cut_cost(prev: dict, c: dict) -> float:
         t = _turn_deg(e, b)
         turn = t if turn is None else (turn if t is None else max(turn, t))
         rev = rev or _axial_reversal(e, b)
-    broken = (turn is not None and turn > MAX_TURN_DEG) or rev
+    limit = MAX_TURN_DEG - margin_deg
+    broken = (turn is not None and turn > limit) or rev
     if broken:
-        return 0.0 if prev.get("part") != c.get("part") else -(TURN_PENALTY if turn and turn > MAX_TURN_DEG else 0.0) - (AXIAL_PENALTY if rev else 0.0)
+        return 0.0 if prev.get("part") != c.get("part") else -(TURN_PENALTY if turn and turn > limit else 0.0) - (AXIAL_PENALTY if rev else 0.0)
     same = (turn is not None and turn <= 20.0) or (a.f > 0 and b.f > 0 and abs(a.f) > 0.25 * a.speed and abs(b.f) > 0.25 * b.speed)
     return SAME_WAY_BONUS if same else 0.0
 
@@ -1068,17 +1072,17 @@ def ease_closing_zoom(cameras: list, chosen: list[dict], shots: list[ShotInput],
         if not kp or chosen[i - 1].get("mode") == "push":
             continue
         prev, nxt = as_cand(i - 1, kp), as_cand(i, kf(cameras[i]))
-        if cut_cost(prev, nxt) >= 0:
+        if cut_cost(prev, nxt, PLAN_TURN_MARGIN_DEG) >= 0:
             continue
         sh, var = shots[i - 1], chosen[i - 1]["variant"]
         floor = min(NO_ENLARGE_SPP, _move_spp(kp, sh, var, out_w, out_h))
-        before = cut_cost(as_cand(i - 2, kf(cameras[i - 2])), prev) if i >= 2 else 0.0
+        before = cut_cost(as_cand(i - 2, kf(cameras[i - 2])), prev, PLAN_TURN_MARGIN_DEG) if i >= 2 else 0.0
         for k in CLOSING_ZOOM_STEPS:
             kfs = _closing_zoom_scaled(kp, k)
             if kfs is None or _move_spp(kfs, sh, var, out_w, out_h) < floor - 1e-9:
                 break                     # (each step is tighter than the one before)
             c = as_cand(i - 1, kfs)
-            if cut_cost(c, nxt) >= 0 and (i < 2 or cut_cost(as_cand(i - 2, kf(cameras[i - 2])), c) >= before):
+            if cut_cost(c, nxt, PLAN_TURN_MARGIN_DEG) >= 0 and (i < 2 or cut_cost(as_cand(i - 2, kf(cameras[i - 2])), c, PLAN_TURN_MARGIN_DEG) >= before):
                 cameras[i - 1] = cameras[i - 1].model_copy(update={"keyframes": [Keyframe(**f) for f in kfs]})
                 done.append((i - 1, k))
                 break

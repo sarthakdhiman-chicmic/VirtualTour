@@ -97,6 +97,14 @@ def _exit_motion(cam, src_w, src_h, out_w, out_h, cut_s: float, fps: float = 30.
                    getattr(cam.easing, "value", cam.easing))
 
 
+def _entry_motion(cam, src_w, src_h, out_w, out_h, fps: float = 30.0) -> tuple[float, float, float]:
+    """The entry motion (x, y, forward) of a shot, on the frames _ends measures (its first MEASURE_S)."""
+    path = KeyframePath([k.model_dump() for k in cam.keyframes])
+    m = max(1, int(round(MEASURE_S * fps)))
+    return _motion(path, 0.0, min(1.0, m / fps / cam.path_s), m / fps, src_w, src_h, out_w, out_h,
+                   getattr(cam.easing, "value", cam.easing))
+
+
 def _scaled(keyframes: list, k: float) -> list:
     """Keyframes scaled about the end one by k: centre linearly, zoom in log space (the camera's
     on-screen speed scales by k for both)."""
