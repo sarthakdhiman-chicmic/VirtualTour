@@ -1,7 +1,7 @@
 # ADR 0013: Every change of direction is judged at a cut; no render without a cleared music licence
 
 - **Status:** Implemented 2026-12-15 (client review 2026-12-11 items 10 and 11). The licence rule is confirmed on a
-  pod render (it failed as it should). The continuity change is checked on local plans, not yet on a pod render.
+  pod render (it failed as it should). The continuity change is confirmed on a pod render (walk5, 2026-12-16: 19 of 19 cuts within the limits).
 - **Date:** 2026-12-15
 - **Scope:** `render/continuity.py` (`turn_between`), `planner/cinematic.py` (`move_ends`, `cut_cost`, `select`),
   `planner/planner.py` (`cut_windows`), `planner/speed_band.py` (`_motion`, `_exit_motion`),
@@ -84,3 +84,26 @@ licence. The worker only warned.
   against 2.6, reported as `speed_band_short`. Judge this on the next render.
 - 3D plans may drop or reverse more moves to keep their cuts, since sideways-to-forward is now a turn there too.
 - The Pixabay demo tracks fail item 11. Client renders need tracks with a commercial licence and proof first.
+
+## Update 2026-12-16: the last two breaks
+
+The two breaks left in the table above came from one pattern. A reveal closes on a zoom-out, and cut into a move
+sliding sideways, that zoom-out alone turned the cut about 55 degrees (s11 -> s12, s14 -> s15).
+
+`ease_closing_zoom` (`planner/cinematic.py`) now runs after the cameras are final. That order matters: the
+speed cap scales a move about its end, so a change made before it would lift the whole move.
+
+- **What it changes:** where a cut breaks, the outgoing move keeps its sideways travel and loses part of its
+  last segment's zoom-out, in steps (`CLOSING_ZOOM_STEPS`), until the cut holds.
+- **What it never does:**
+  - enlarge the photo (it keeps 1 source px per output px, or what the move already had);
+  - break the cut into the shot it eases.
+- **What it reports:** `cut_zoom_eased:<shot>:<share kept>` in the plan's warnings.
+
+Pod render `walk5` (2026-12-16):
+
+- s11 and s14 eased to 0.4 of their closing zoom-out;
+- 19 of 19 cuts within the limits;
+- line check worst 4.42 px;
+- no new enlargement;
+- render time 226 s.
